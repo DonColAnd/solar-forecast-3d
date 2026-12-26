@@ -9,6 +9,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import DOMAIN
 from .geo import Horizon, Site, build_horizon
 from .forecast import Array, compute_forecast, download_weather
+from .layout import Layout, geometry_horizons
+from .module_forecast import compute_layout_forecast
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,11 +24,33 @@ class SolarCoordinator(DataUpdateCoordinator):
                          config.get("panel_elevation_m"), config["exclusion_m"])
         self.array = Array(config["wp"], config["tilt"], config["azimuth"],
                            config.get("ac_limit_w"))
+        self.layout = Layout.from_dict(entry.options["module_layout"]) if entry.options.get("module_layout") else None
+        self.module_forecast = None
+        self.module_horizons = None
+        self.roof_cache = None
+        self.roof_loading = False
+        self.module_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.module_horizons")
         self.horizon = None
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.horizon")
 
     async def _async_update_data(self):
         try:
+            if self.layout is not None:
+                if self.module_horizons is None:
+                    stored = await self.module_store.async_load()
+                    identity = {"site": asdict(self.site), "layout": self.layout.as_json(), "model": 1}
+                    if stored and stored.get("identity") == identity:
+                        try:
+                            self.module_horizons = {k:[Horizon(**h) for h in hs] for k,hs in stored["horizons"].items()}
+                            if set(self.module_horizons) != {m.id for m in self.layout.modules} or any(len(hs)!=9 for hs in self.module_horizons.values()):
+                                self.module_horizons = None
+                        except (ValueError,TypeError,KeyError):self.module_horizons = None
+                    if self.module_horizons is None:
+                        self.module_horizons = await self.hass.async_add_executor_job(geometry_horizons, self.site, self.layout)
+                        await self.module_store.async_save({"identity": identity, "horizons": {k:[asdict(h) for h in hs] for k,hs in self.module_horizons.items()}})
+                weather = await self.hass.async_add_executor_job(download_weather, self.site)
+                self.module_forecast = await self.hass.async_add_executor_job(compute_layout_forecast, self.site, self.layout, self.module_horizons, weather, self.array.ac_limit_w)
+                return self.module_forecast.aggregate
             if self.horizon is None:
                 saved = await self.store.async_load()
                 if saved and saved.get("site") == asdict(self.site):

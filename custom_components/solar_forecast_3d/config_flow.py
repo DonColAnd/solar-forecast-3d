@@ -10,6 +10,7 @@ from .const import DOMAIN
 from .geo import Site, coverage_url, GeoDataError
 from .forecast import Array
 from .address import Address, AddressError, search_address
+from .layout import Layout
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -105,9 +106,16 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     name = user_input["name"].strip()
                     if not name or len(name) > 100:
                         raise ValueError("Invalid array name")
+                    if self.source == "reconfigure" and self._get_reconfigure_entry().options.get("module_layout"):
+                        if (site.latitude,site.longitude)!=(self._previous.get("latitude"),self._previous.get("longitude")):
+                            errors["base"] = "layout_anchor_changed"
+                            raise ValueError("Remove module layout before moving its anchor")
+                        layout=Layout.from_dict(self._get_reconfigure_entry().options["module_layout"])
+                        from .layout import validate_extent
+                        validate_extent(site,layout)
                     await self.hass.async_add_executor_job(coverage_url, site)
                 except (ValueError, KeyError, TypeError, GeoDataError):
-                    errors["base"] = "invalid_site"
+                    errors.setdefault("base", "invalid_site")
                 else:
                     data = {"name": name, "latitude": site.latitude, "longitude": site.longitude,
                             **{k: user_input[k] for k in ("wp", "tilt", "azimuth", "radius_m", "exclusion_m", "panel_elevation_m", "ac_limit_w") if k in user_input}}

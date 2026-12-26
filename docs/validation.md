@@ -15,3 +15,12 @@
 - Automated core tests cover URL encoding, exact returned address and CRS84 coordinate order, suffix/multiple matches, wrong address rejection, bounded responses and service failure.
 - Isolated HA Core 2026.10.4 tests exercise the real flow manager, explicit consent, corrective pin, multiple candidates, manual fallback, entity creation, energy forecast data and reconfigure/unload with synthetic network responses.
 - Live map UI and measured production comparison remain open. No running production HA instance was changed.
+
+## Alpha 3 validation (26 December 2026)
+
+- Public Neuss town-hall reference: official LoD2 tile fallback identified 71 nearby roof planes within 35 m, including flat and sloped surfaces with derived orientations. This is not a private PV layout.
+- Live WCS/Open-Meteo run for two hypothetical 435 W modules at that reference, separate MPPT inputs and an 800 W AC cap: 72 finite hourly intervals; module AC energy sums match aggregate forecast. This demonstrates data flow, not forecast accuracy.
+- 28 core tests passed, including roof parsing, geometry and shared-current/voltage topology, separate MPPTs, optimizers and loss accounting.
+- Four isolated HA Core 2026.10.4 tests passed, including admin-only layout access, rejection of unconfirmed writes, save/reload/forecast/clear and Energy provider.
+- Two local headless Chrome smoke tests passed at 400 and 1200 px, including module grid placement, MPPT/string selection, optimizer editing, explicit save, time slider and grouped loss display. The browser demo uses synthetic fixtures.
+- Production HA frontend, actual roof/module configuration and calibration against measured production remain untested. No production settings were changed.

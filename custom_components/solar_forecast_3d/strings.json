@@ -59,7 +59,8 @@
       "invalid_address": "Enter a municipality, official street and numeric house number.",
       "address_unavailable": "NRW building reference lookup unavailable or ambiguous. Try again or use the map.",
       "address_not_found": "No exact match. Check the official street spelling or use the map.",
-      "confirm_required": "Confirm that the pin marks the PV module centre."
+      "confirm_required": "Confirm that the pin marks the PV module centre.",
+      "layout_anchor_changed": "Remove the existing module layout in Module Studio before moving its map anchor."
     }
   }
 }

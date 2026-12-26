@@ -113,3 +113,27 @@ async def test_reconfigure_existing_entry(hass, enable_custom_integrations, fake
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+@pytest.mark.asyncio
+async def test_module_studio_admin_ws_save_and_forecast(hass,enable_custom_integrations,fake_services,hass_ws_client,hass_read_only_access_token):
+    old_data={k:v for k,v in ARRAY.items() if k not in ('location','confirm_panel_center')}
+    entry=MockConfigEntry(domain=DOMAIN,title='Module test',data={**old_data,**GENERIC});entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id);await hass.async_block_till_done()
+    client=await hass_ws_client();readonly=await hass_ws_client(access_token=hass_read_only_access_token)
+    await readonly.send_json_auto_id({'type':'solar_forecast_3d/entries'});ans=await readonly.receive_json();assert not ans['success']
+    async def ws(command,**kw):
+        await client.send_json_auto_id({'type':'solar_forecast_3d/'+command,**kw});return await client.receive_json()
+    ans=await ws('entries');assert ans['success'] and ans['result'][0]['entry_id']==entry.entry_id
+    ans=await ws('site',entry_id=entry.entry_id);assert ans['success'] and ans['result']['layout'] is None
+    plan={'mppt_count':4,'modules':[{'id':'M1','x':0,'y':0,'z':50,'tilt':30,'azimuth':180,'width':1,'height':1.7,'wp':435,'mppt':1,'string':'1','mode':'series'},{'id':'M2','x':3,'y':0,'z':50,'tilt':30,'azimuth':180,'width':1,'height':1.7,'wp':435,'mppt':4,'string':'1','mode':'micro'}]}
+    ans=await ws('save_layout',entry_id=entry.entry_id,layout=plan,confirmed=False);assert not ans['success'] and not entry.options.get('module_layout')
+    az=tuple(range(0,360,5));flat=Horizon(az,(0.,)*len(az),50,150,1.);blocked=Horizon(az,(90.,)*len(az),50,150,1.)
+    with patch('custom_components.solar_forecast_3d.coordinator.geometry_horizons',return_value={'M1':[flat]*9,'M2':[blocked]*9}) as geometry:
+        ans=await ws('save_layout',entry_id=entry.entry_id,layout=plan,confirmed=True);assert ans['success']
+        await hass.async_block_till_done()
+        assert geometry.call_count==1 and entry.state is config_entries.ConfigEntryState.LOADED
+        assert entry.options['module_layout']['mppt_count']==4
+        ans=await ws('forecast',entry_id=entry.entry_id);assert ans['success'] and len(ans['result']['aggregate'])==48 and set(ans['result']['modules'])=={'M1','M2'}
+        f=await async_get_solar_forecast(hass,entry.entry_id);assert f and len(f['wh_hours'])==48
+    ans=await ws('clear_layout',entry_id=entry.entry_id,confirmed=True);assert ans['success'];await hass.async_block_till_done();assert 'module_layout' not in entry.options
+    assert await hass.config_entries.async_unload(entry.entry_id);await hass.async_block_till_done()

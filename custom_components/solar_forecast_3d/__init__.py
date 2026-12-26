@@ -1,4 +1,20 @@
 """Solar Forecast 3D Home Assistant integration (experimental)."""
+from pathlib import Path
+
+
+async def async_setup(hass, config):
+    from .const import DOMAIN
+    from .ws import register
+    from homeassistant.components.http import StaticPathConfig
+    from homeassistant.components.frontend import add_extra_js_url, DATA_EXTRA_MODULE_URL
+    hass.data.setdefault(DOMAIN,{})
+    register(hass)
+    if getattr(hass,"http",None) is not None:
+        url="/solar_forecast_3d/module-studio.js"
+        await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).parent/"module-studio.js"),False)])
+        if DATA_EXTRA_MODULE_URL in hass.data:add_extra_js_url(hass,url+"?v=0.1.0-alpha.3")
+    return True
+
 
 
 async def async_setup_entry(hass, entry):

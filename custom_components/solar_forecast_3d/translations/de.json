@@ -59,7 +59,8 @@
       "invalid_address": "Gemeinde, amtlichen Straßennamen und numerische Hausnummer eingeben.",
       "address_unavailable": "NRW-Gebäudereferenzsuche nicht verfügbar oder mehrdeutig. Erneut suchen oder Karte nutzen.",
       "address_not_found": "Kein exakter Treffer. Amtliche Schreibweise prüfen oder Karte nutzen.",
-      "confirm_required": "Bestätige, dass der Pin die Modulmitte markiert."
+      "confirm_required": "Bestätige, dass der Pin die Modulmitte markiert.",
+      "layout_anchor_changed": "Entferne zuerst das Modul-Layout im Module Studio, bevor du den Kartenanker verschiebst."
     }
   }
 }

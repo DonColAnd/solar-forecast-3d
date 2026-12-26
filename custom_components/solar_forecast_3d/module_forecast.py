@@ -1,0 +1,144 @@
+"""Per-module direct-beam shade, approximate bypass/string/parallel-MPPT model.
+
+This is an engineering estimate, not a datasheet-validated electrical simulator.
+Three effective bypass groups per module, piecewise linear I–V curves and
+idealized bounded optimizers. The independent geometrical DC reference is
+kept separate from mismatch/converter loss and shared AC clipping.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+import math
+import numpy as np
+import pandas as pd
+import pvlib
+from .forecast import WEATHER_FIELDS
+from .layout import Module,Layout
+from .geo import Site
+
+@dataclass
+class ModuleForecast:
+    aggregate:pd.DataFrame
+    modules:dict[str,pd.DataFrame]
+
+
+def _blocks_iv(m:Module,block_power, amps):
+    p=np.asarray(block_power,dtype=float); i=np.asarray(amps,dtype=float)[:,None]
+    vm=m.vmp/3;vo=m.voc/3;im=p/vm;isc=im*m.isc_ratio
+    # A bypass group drops approximately 0.5V once current exceeds its Isc.
+    v=np.where(i<=im,vo-(vo-vm)*i/np.maximum(im,1e-12),vm*(isc-i)/np.maximum(isc-im,1e-12))
+    v=np.where(i>isc,-.5,v);v=np.where((im==0)&(i==0),0,v)
+    return v.sum(axis=1)
+
+
+def _module_mpp(m,p):
+    im=np.asarray(p)/(m.vmp/3);isc=im*m.isc_ratio
+    amps=np.unique(np.r_[0.,im,isc,np.linspace(0,max(isc),64)])
+    power=np.maximum(0,amps*_blocks_iv(m,p,amps))
+    return min(float(np.max(power)),float(np.sum(p)))
+
+
+def _string_curve(modules,powers):
+    max_i=max(float(np.max(powers[m.id]/(m.vmp/3)*m.isc_ratio)) for m in modules)
+    # Idealized optimizer has a conservative nominal output-current limit;
+    # model is explicitly not a manufacturer-specific optimiser implementation.
+    limits=[m.wp/m.vmp*m.isc_ratio for m in modules if m.mode=="optimizer"]
+    if limits:max_i=min(max_i,min(limits))
+    breaks=[];opt={}
+    for m in modules:
+        if m.mode=="optimizer":
+            available=.99*_module_mpp(m,powers[m.id]);opt[m.id]=min(available,m.output_limit_w) if m.output_limit_w else available
+            breaks.append(opt[m.id]/m.voc)
+        else:
+            im=powers[m.id]/(m.vmp/3); breaks.extend(im);breaks.extend(im*m.isc_ratio)
+    amps=np.unique(np.clip(np.r_[0.,max_i,np.linspace(0,max_i,80),breaks],0,max_i))
+    curves=[]
+    for m in modules:
+        if m.mode=="optimizer":
+            v=np.zeros_like(amps)
+            if opt[m.id]>0:
+                v=np.minimum(m.voc,opt[m.id]/np.maximum(amps,1e-12))
+            curves.append(v)
+        else:curves.append(_blocks_iv(m,powers[m.id],amps))
+    curves=np.stack(curves);voltage=curves.sum(axis=0)
+    return amps,voltage,curves
+
+
+def _at_voltage(curve,volts):
+    amps,voltage,_=curve
+    # Curves are non-increasing apart from bypass discontinuities; reverse for
+    # interpolation on voltage. Above open circuit there is no contribution.
+    order=np.argsort(voltage,kind="stable"); vv=voltage[order];ii=amps[order]
+    return np.interp(volts,vv,ii,left=amps[-1],right=0.)
+
+
+def _allocate_string(mods,curve,amp,expected,powers):
+    amps,_,curves=curve
+    positive=np.array([max(0.,amp*float(np.interp(amp,amps,c))) for c in curves])
+    capacity=np.array([float(np.sum(powers[m.id])) for m in mods]);positive=np.minimum(positive,capacity)
+    total=positive.sum();target=min(max(0.,expected),total)
+    # Bypass diode and shared-operating-point effects are accounted for in the
+    # string's deliverable power; allocate nonnegative module contributions.
+    return {m.id:float(v*target/total) if total>0 else 0. for m,v in zip(mods,positive)}
+
+
+def topology_dc(layout:Layout,powers:dict[str,np.ndarray],groups=None):
+    """Approximate DC contribution at common operating points per MPPT."""
+    if groups is None:
+        groups={}
+        for m in layout.modules:groups.setdefault(m.mppt,{}).setdefault(m.string,[]).append(m)
+    out={m.id:0. for m in layout.modules}
+    for strings in groups.values():
+        if sum(len(items) for items in strings.values())==1:
+            m=next(iter(strings.values()))[0]
+            if m.mode=="micro":
+                p=_module_mpp(m,powers[m.id]);out[m.id]=min(p,m.output_limit_w) if m.output_limit_w else p
+                continue
+        mods=list(strings.values());curves=[_string_curve(ms,powers) for ms in mods]
+        if len(curves)==1:
+            i,v,_=curves[0];w=np.maximum(0,i*v);k=int(np.argmax(w));out.update(_allocate_string(mods[0],curves[0],i[k],w[k],powers));continue
+        # All parallel strings on one tracker must operate at shared voltage.
+        voltages=np.unique(np.maximum(0,np.concatenate([c[1] for c in curves]+[np.linspace(0,max(c[1][0] for c in curves),100)])))
+        currents=np.stack([_at_voltage(c,voltages) for c in curves]);k=int(np.argmax(voltages*currents.sum(axis=0)));v=voltages[k]
+        for ms,c,i in zip(mods,curves,currents[:,k]):out.update(_allocate_string(ms,c,i,v*i,powers))
+    return out
+
+
+def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFrame,ac_limit_w=None,derate=.9)->ModuleForecast:
+    if weather.empty or not weather.index.is_unique or not weather.index.is_monotonic_increasing or weather.index.tz is None:raise ValueError("Invalid weather index")
+    inp=weather.loc[:,list(WEATHER_FIELDS)].to_numpy(dtype=float)
+    if not np.isfinite(inp).all():raise ValueError("Invalid weather values")
+    ends=weather.index.tz_convert("UTC");ns=ends.to_numpy(dtype="datetime64[ns]").astype("int64")[:,None]
+    offsets=pd.to_timedelta(np.arange(2.5,60,5),unit="min").to_numpy(dtype="timedelta64[ns]").astype("int64")
+    times=pd.to_datetime((ns-offsets[None,:]).ravel(),utc=True);pos=pvlib.solarposition.get_solarposition(times,site.latitude,site.longitude)
+    elev=pos["apparent_elevation"].to_numpy();az=pos["azimuth"].to_numpy();up=elev>0
+    dni,dhi,ghi=(np.maximum(0,np.repeat(inp[:,i],12)) for i in range(3));temp=np.repeat(inp[:,3],12)
+    blocks={};base={};geom={};shades={}
+    for m in layout.modules:
+        hh=horizons[m.id]
+        if len(hh)!=9:raise ValueError("Nine horizons required for each module")
+        sun=np.stack([(elev>h.angle_at(az))&up for h in hh],axis=1).reshape(-1,3,3)
+        ratio=sun.mean(axis=2);shade=1-sun.mean(axis=(1,2));shades[m.id]=np.where(up,shade,np.nan)
+        cos_aoi=np.maximum(0,pvlib.irradiance.aoi_projection(m.tilt,m.azimuth,pos["apparent_zenith"].to_numpy(),az))
+        tilt=math.radians(m.tilt);beam=np.where(up,dni*cos_aoi,0);diffuse=np.where(up,dhi*(1+math.cos(tilt))/2+ghi*.2*(1-math.cos(tilt))/2,0)
+        full=beam+diffuse;partial=beam[:,None]*ratio+diffuse[:,None]
+        def dc(poa,wp,air):return wp*poa/1000*np.maximum(0,1-.004*(air+(45-20)/800*poa-25))
+        base[m.id]=dc(full,m.wp,temp)
+        blocks[m.id]=dc(partial,m.wp/3,temp[:,None]);geom[m.id]=blocks[m.id].sum(axis=1)
+    groups={}
+    for m in layout.modules:groups.setdefault(m.mppt,{}).setdefault(m.string,[]).append(m)
+    dc={m.id:np.zeros(len(times)) for m in layout.modules}
+    for t in range(len(times)):
+        if not up[t]:continue
+        powers={m.id:blocks[m.id][t] for m in layout.modules};actual=topology_dc(layout,powers,groups)
+        for k,v in actual.items():dc[k][t]=min(v,geom[k][t])
+    raw=sum(dc.values());ref=sum(base.values());ac=raw*derate;baseline=ref*derate
+    if ac_limit_w is not None:ac=np.minimum(ac,ac_limit_w);baseline=np.minimum(baseline,ac_limit_w)
+    idx=ends-pd.Timedelta(hours=1);md={};mean=lambda v:np.asarray(v).reshape(-1,12).mean(axis=1)
+    for m in layout.modules:
+        k=m.id;power=np.divide(dc[k],raw,out=np.zeros_like(raw),where=raw>0)*ac
+        baseline_k=np.divide(base[k],ref,out=np.zeros_like(ref),where=ref>0)*baseline
+        s=shades[k].reshape(-1,12);n=np.isfinite(s).sum(axis=1)
+        shade=np.divide(np.nansum(s,axis=1)*100,n,out=np.full(len(n),np.nan),where=n>0)
+        md[k]=pd.DataFrame({"wh":mean(power),"unshaded_wh":mean(baseline_k),"geometric_dc_loss_wh":mean(np.maximum(0,base[k]-geom[k])),"electrical_dc_loss_wh":mean(np.maximum(0,geom[k]-dc[k])),"shade_pct":shade},index=idx)
+    agg=pd.DataFrame({"wh":mean(ac),"unshaded_wh":mean(baseline),"shading_loss_wh":mean(np.maximum(0,baseline-ac)),"geometric_dc_loss_wh":mean(sum(np.maximum(0,base[k]-geom[k]) for k in dc)),"electrical_dc_loss_wh":mean(sum(np.maximum(0,geom[k]-dc[k]) for k in dc)),"ac_clipping_wh":mean(np.maximum(0,raw*derate-ac))},index=idx)
+    return ModuleForecast(agg,md)
