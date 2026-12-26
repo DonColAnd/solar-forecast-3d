@@ -11,7 +11,7 @@ except ImportError:
 import math
 from homeassistant.components import websocket_api
 from .const import DOMAIN
-from .layout import Layout,validate_extent
+from .layout import Layout,validate_extent,HORIZON_AZIMUTH_STEP,SAMPLES_PER_MODULE
 from .geo import projected_site,GeoDataError
 from .roofs import fetch_roofs
 from .aerial import fetch_orthophoto
@@ -42,7 +42,7 @@ async def site(hass,connection,msg):
         _,_,bearing=await hass.async_add_executor_job(projected_site,coordinator.site)
         z=coordinator.site.panel_elevation_m
         if z is None and coordinator.horizon is not None:z=coordinator.horizon.observer_elevation_m
-        result={"entry_id":entry.entry_id,"name":entry.title,"bearing":bearing,"latitude":coordinator.site.latitude,"longitude":coordinator.site.longitude,"default_height":z,"default_tilt":coordinator.array.tilt,"default_azimuth":coordinator.array.azimuth,"array_wp":coordinator.array.wp,"ac_limit_w":coordinator.array.ac_limit_w,"layout":entry.options.get("module_layout"),"roofs":[r.as_json() for r in coordinator.roof_cache] if coordinator.roof_cache is not None else None}
+        result={"entry_id":entry.entry_id,"name":entry.title,"bearing":bearing,"latitude":coordinator.site.latitude,"longitude":coordinator.site.longitude,"default_height":z,"default_tilt":coordinator.array.tilt,"default_azimuth":coordinator.array.azimuth,"array_wp":coordinator.array.wp,"ac_limit_w":coordinator.array.ac_limit_w,"layout":entry.options.get("module_layout"),"shading_model":{"module_samples":SAMPLES_PER_MODULE,"azimuth_step_deg":HORIZON_AZIMUTH_STEP,"surface_resolution_m":1},"roofs":[r.as_json() for r in coordinator.roof_cache] if coordinator.roof_cache is not None else None}
         connection.send_result(msg["id"],result)
     except ValueError as exc:connection.send_error(msg["id"],"invalid_entry",str(exc))
 
@@ -86,6 +86,38 @@ def forecast(hass,connection,msg):
         connection.send_result(msg["id"],{"layout":c.layout.as_json(),"aggregate":_rows(c.module_forecast.aggregate),"modules":{k:_rows(v) for k,v in c.module_forecast.modules.items()}})
     except ValueError as exc:connection.send_error(msg["id"],"invalid_entry",str(exc))
 
+@websocket_api.websocket_command({"type":"solar_forecast_3d/horizon",vol.Required("entry_id"):str,vol.Required("module_id"):str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def horizon(hass,connection,msg):
+    """Saved layout only; the center point's limiting ray intersection is anonymous DSM data."""
+    try:
+        _,c=_get(hass,msg["entry_id"])
+        if c is None or c.layout is None or c.module_horizons is None:
+            raise ValueError("Kein gespeicherter Modulhorizont verfügbar")
+        module=next((m for m in c.layout.modules if m.id==msg["module_id"]),None)
+        if module is None:raise ValueError("Modul nicht gefunden")
+        hs=c.module_horizons.get(module.id)
+        if not hs:raise ValueError("Kein Modulhorizont verfügbar")
+        rep=hs[len(hs)//2];az=rep.azimuth_degrees
+        if any(tuple(h.azimuth_degrees)!=tuple(az) for h in hs):raise ValueError("Horizon angular grids differ")
+        columns=list(zip(*(h.elevation_degrees for h in hs)))
+        point=(module.x,module.y,module.z)
+        _,_,bearing=await hass.async_add_executor_job(projected_site,c.site)
+        manual=[]
+        for o in c.layout.obstacles:
+            lo,hi,valid=o.angular_interval(point,az,bearing)
+            manual.append({"id":o.id,"kind":o.kind,
+                "lower_deg":[round(math.degrees(v),3) if ok else None for v,ok in zip(lo,valid)],
+                "upper_deg":[round(math.degrees(v),3) if ok else None for v,ok in zip(hi,valid)]})
+        connection.send_result(msg["id"],{"module_id":module.id,"point":point,"source":rep.source,
+            "azimuth_deg":list(az),"center_deg":[round(v,3) for v in rep.elevation_degrees],
+            "min_deg":[round(min(x),3) for x in columns],"max_deg":[round(max(x),3) for x in columns],
+            "mean_deg":[round(sum(x)/len(x),3) for x in columns],
+            "limiting_distance_m":[round(v,3) for v in rep.limiting_distance_m] if rep.limiting_distance_m is not None else None,
+            "manual":manual,"sample_count":len(hs),"valid_fraction":rep.valid_fraction})
+    except (ValueError,TypeError) as exc:connection.send_error(msg["id"],"horizon_unavailable",str(exc))
+
 @websocket_api.websocket_command({"type":"solar_forecast_3d/save_layout",vol.Required("entry_id"):str,vol.Required("layout"):dict,vol.Required("confirmed"):bool})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -98,7 +130,7 @@ async def save_layout(hass,connection,msg):
         options={**entry.options,"module_layout":layout.as_json()}
         hass.config_entries.async_update_entry(entry,options=options)
         hass.config_entries.async_schedule_reload(entry.entry_id)
-        connection.send_result(msg["id"],{"modules":len(layout.modules),"reloading":True})
+        connection.send_result(msg["id"],{"modules":len(layout.modules),"obstacles":len(layout.obstacles),"reloading":True})
     except ValueError as exc:connection.send_error(msg["id"],"invalid_layout",str(exc))
 
 @websocket_api.websocket_command({"type":"solar_forecast_3d/clear_layout",vol.Required("entry_id"):str,vol.Required("confirmed"):bool})
@@ -114,4 +146,4 @@ def clear_layout(hass,connection,msg):
 
 
 def register(hass):
-    for fn in (entries,site,roofs,aerial,forecast,save_layout,clear_layout):websocket_api.async_register_command(hass,fn)
+    for fn in (entries,site,roofs,aerial,forecast,horizon,save_layout,clear_layout):websocket_api.async_register_command(hass,fn)

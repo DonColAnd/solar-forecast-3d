@@ -1,4 +1,4 @@
-"""Per-module direct-beam shade, approximate bypass/string/parallel-MPPT model.
+"""Per-module direct-beam and isotropic diffuse shade, approximate bypass/string/parallel-MPPT model.
 
 This is an engineering estimate, not a datasheet-validated electrical simulator.
 Three effective bypass groups per module, piecewise linear I–V curves and
@@ -12,8 +12,9 @@ import numpy as np
 import pandas as pd
 import pvlib
 from .forecast import WEATHER_FIELDS
-from .layout import Module,Layout
-from .geo import Site
+from .layout import Module,Layout,sample_points
+from .geo import Site,projected_site
+from .shading import sky_view_factor,beam_transmission,split_geometric_loss
 
 @dataclass
 class ModuleForecast:
@@ -103,7 +104,7 @@ def topology_dc(layout:Layout,powers:dict[str,np.ndarray],groups=None):
     return out
 
 
-def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFrame,ac_limit_w=None,derate=.9)->ModuleForecast:
+def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFrame,ac_limit_w=None,derate=.9,sky_cache=None)->ModuleForecast:
     if weather.empty or not weather.index.is_unique or not weather.index.is_monotonic_increasing or weather.index.tz is None:raise ValueError("Invalid weather index")
     inp=weather.loc[:,list(WEATHER_FIELDS)].to_numpy(dtype=float)
     if not np.isfinite(inp).all():raise ValueError("Invalid weather values")
@@ -112,18 +113,45 @@ def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFram
     times=pd.to_datetime((ns-offsets[None,:]).ravel(),utc=True);pos=pvlib.solarposition.get_solarposition(times,site.latitude,site.longitude)
     elev=pos["apparent_elevation"].to_numpy();az=pos["azimuth"].to_numpy();up=elev>0
     dni,dhi,ghi=(np.maximum(0,np.repeat(inp[:,i],12)) for i in range(3));temp=np.repeat(inp[:,3],12)
-    blocks={};base={};geom={};shades={}
+    blocks={};base={};geom={};shades={};sky_factors={};direct_losses={};diffuse_losses={}
+    months=times.month.to_numpy();unique_months=np.unique(months)
+    # Optional entry-local cache belongs to one fixed layout/horizon identity.
+    # Reuse per-group sky integration on subsequent weather refreshes.
+    sky_cache={} if sky_cache is None else sky_cache
+    bearing=projected_site(site)[2] if layout.obstacles else 0.
     for m in layout.modules:
         hh=horizons[m.id]
-        if len(hh)!=9:raise ValueError("Nine horizons required for each module")
-        sun=np.stack([(elev>h.angle_at(az))&up for h in hh],axis=1).reshape(-1,3,3)
+        if len(hh) not in (9,27):raise ValueError("Invalid module horizon sample count")
+        points_per_group=len(hh)//3
+        points=sample_points(m,bearing,points_per_group).reshape(-1,3) if layout.obstacles else [None]*len(hh)
+        sun=np.stack([beam_transmission(h,elev,az,months,point=p,obstacles=layout.obstacles,bearing=bearing)
+                      for h,p in zip(hh,points)],axis=1).reshape(-1,3,points_per_group)
         ratio=sun.mean(axis=2);shade=1-sun.mean(axis=(1,2));shades[m.id]=np.where(up,shade,np.nan)
+        # One sky factor per sample per relevant calendar month, then equal-area
+        # averaging by electrical substring. Without manual objects, invariant.
+        sky_ratio=np.zeros((len(times),3))
+        for mo in unique_months if layout.obstacles else unique_months[:1]:
+            key=(m.id,int(mo) if layout.obstacles else 0)
+            sky=sky_cache.get(key)
+            if sky is None:
+                sky=np.array([sky_view_factor(h,m.tilt,m.azimuth,point=p,obstacles=layout.obstacles,month=int(mo),bearing=bearing)
+                              for h,p in zip(hh,points)]).reshape(3,points_per_group).mean(axis=1)
+                sky_cache[key]=sky
+            if layout.obstacles:sky_ratio[months==mo]=sky
+            else:sky_ratio[:]=sky
+        sky_factors[m.id]=sky_ratio.mean(axis=1)*100
         cos_aoi=np.maximum(0,pvlib.irradiance.aoi_projection(m.tilt,m.azimuth,pos["apparent_zenith"].to_numpy(),az))
-        tilt=math.radians(m.tilt);beam=np.where(up,dni*cos_aoi,0);diffuse=np.where(up,dhi*(1+math.cos(tilt))/2+ghi*.2*(1-math.cos(tilt))/2,0)
-        full=beam+diffuse;partial=beam[:,None]*ratio+diffuse[:,None]
+        tilt=math.radians(m.tilt)
+        beam=np.where(up,dni*cos_aoi,0.)
+        sky=np.where(up,dhi*(1+math.cos(tilt))/2,0.)
+        ground=np.where(up,ghi*.2*(1-math.cos(tilt))/2,0.)
+        full=beam+sky+ground
+        partial=beam[:,None]*ratio+sky[:,None]*sky_ratio+ground[:,None]
         def dc(poa,wp,air):return wp*poa/1000*np.maximum(0,1-.004*(air+(45-20)/800*poa-25))
         base[m.id]=dc(full,m.wp,temp)
         blocks[m.id]=dc(partial,m.wp/3,temp[:,None]);geom[m.id]=blocks[m.id].sum(axis=1)
+        direct,diffuse=split_geometric_loss(base[m.id][:,None]/3-blocks[m.id],beam[:,None]*(1-ratio),sky[:,None]*(1-sky_ratio))
+        direct_losses[m.id]=direct.sum(axis=1);diffuse_losses[m.id]=diffuse.sum(axis=1)
     groups={}
     for m in layout.modules:groups.setdefault(m.mppt,{}).setdefault(m.string,[]).append(m)
     dc={m.id:np.zeros(len(times)) for m in layout.modules}
@@ -139,6 +167,16 @@ def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFram
         baseline_k=np.divide(base[k],ref,out=np.zeros_like(ref),where=ref>0)*baseline
         s=shades[k].reshape(-1,12);n=np.isfinite(s).sum(axis=1)
         shade=np.divide(np.nansum(s,axis=1)*100,n,out=np.full(len(n),np.nan),where=n>0)
-        md[k]=pd.DataFrame({"wh":mean(power),"unshaded_wh":mean(baseline_k),"geometric_dc_loss_wh":mean(np.maximum(0,base[k]-geom[k])),"electrical_dc_loss_wh":mean(np.maximum(0,geom[k]-dc[k])),"shade_pct":shade},index=idx)
-    agg=pd.DataFrame({"wh":mean(ac),"unshaded_wh":mean(baseline),"shading_loss_wh":mean(np.maximum(0,baseline-ac)),"geometric_dc_loss_wh":mean(sum(np.maximum(0,base[k]-geom[k]) for k in dc)),"electrical_dc_loss_wh":mean(sum(np.maximum(0,geom[k]-dc[k]) for k in dc)),"ac_clipping_wh":mean(np.maximum(0,raw*derate-ac))},index=idx)
+        md[k]=pd.DataFrame({"wh":mean(power),"unshaded_wh":mean(baseline_k),
+            "geometric_dc_loss_wh":mean(direct_losses[k]+diffuse_losses[k]),
+            "direct_dc_loss_wh":mean(direct_losses[k]),"diffuse_dc_loss_wh":mean(diffuse_losses[k]),
+            "electrical_dc_loss_wh":mean(np.maximum(0,geom[k]-dc[k])),"shade_pct":shade,
+            "sky_view_pct":mean(sky_factors[k])},index=idx)
+    solar_mid=pvlib.solarposition.get_solarposition(ends-pd.Timedelta(minutes=30),site.latitude,site.longitude)
+    agg=pd.DataFrame({"wh":mean(ac),"unshaded_wh":mean(baseline),"shading_loss_wh":mean(np.maximum(0,baseline-ac)),
+        "geometric_dc_loss_wh":mean(sum(direct_losses[k]+diffuse_losses[k] for k in dc)),
+        "direct_dc_loss_wh":mean(sum(direct_losses.values())),"diffuse_dc_loss_wh":mean(sum(diffuse_losses.values())),
+        "electrical_dc_loss_wh":mean(sum(np.maximum(0,geom[k]-dc[k]) for k in dc)),
+        "ac_clipping_wh":mean(np.maximum(0,raw*derate-ac)),
+        "solar_azimuth_deg":solar_mid["azimuth"].to_numpy(),"solar_elevation_deg":solar_mid["apparent_elevation"].to_numpy()},index=idx)
     return ModuleForecast(agg,md)

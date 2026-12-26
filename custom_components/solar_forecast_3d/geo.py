@@ -50,6 +50,7 @@ class Horizon:
     radius_m: int
     valid_fraction: float
     source: str = PROVIDER
+    limiting_distance_m: tuple[float,...] | None = None
 
     def __post_init__(self):
         az = self.azimuth_degrees
@@ -64,6 +65,9 @@ class Horizon:
             raise ValueError("Invalid elevation angles")
         if not math.isfinite(self.observer_elevation_m) or not 0 <= self.valid_fraction <= 1:
             raise ValueError("Invalid horizon metadata")
+        d=self.limiting_distance_m
+        if d is not None and (len(d)!=len(az) or any(not math.isfinite(v) or not 0<=v<=self.radius_m for v in d)):
+            raise ValueError("Invalid limiting ray distances")
 
     def angle_at(self, azimuth):
         """Interpolate cyclically across true north (0/360 degrees)."""
@@ -117,51 +121,81 @@ def download_surface(site: Site) -> bytes:
     return data
 
 
-def horizon_from_grid(grid, affine, x: float, y: float, site: Site,
-                      true_north_bearing: float = 0.0, azimuth_step: int = 2) -> Horizon:
-    """Ray-sample a surface grid. Rays stop at radius; negative horizons clamp to zero.
-
-    Use a single observer at the representative PV-array centre. A true-north
-    azimuth is clockwise from geographic north, not projected grid north.
-    """
-    if azimuth_step <= 0 or 360 % azimuth_step:
-        raise ValueError("Azimuth step must divide 360")
+def prepare_surface(grid):
+    """Normalize nodata once; reused by every module sample point."""
     g = np.asarray(np.ma.asarray(grid, dtype=float).filled(np.nan))
     if g.ndim != 2 or not g.size:
         raise GeoDataError("Invalid surface grid")
-    g = np.where(np.isfinite(g) & (g > -1000) & (g < 10000), g, np.nan)
+    return np.where(np.isfinite(g) & (g > -1000) & (g < 10000), g, np.nan)
+
+
+def _axis_crossings(origin, velocity, start, stop):
+    """Return vectorized distances where a ray crosses a raster gridline.
+
+    Raster coordinates are in pixels; distances remain in physical metres.
+    Exact intervals avoid missing a pixel crossed only near its corner.
+    """
+    moving = np.abs(velocity) > 1e-12
+    safe = np.where(moving, np.abs(velocity), 1.)
+    at_start = origin + start * velocity
+    first = np.where(velocity >= 0, np.ceil(at_start)-at_start,
+                     at_start-np.floor(at_start)) / safe
+    steps = np.arange(int(np.ceil((stop-start)*np.max(np.abs(velocity))))+2)
+    distances = start + first[:, None] + steps[None, :] / safe[:, None]
+    return np.where(moving[:, None], np.minimum(stop, distances), stop)
+
+
+def horizon_from_grid(grid, affine, x: float, y: float, site: Site,
+                      true_north_bearing: float = 0.0, azimuth_step: int = 2,
+                      *, prepared: bool = False) -> Horizon:
+    """Traverse every intersected cell along each azimuth, at 2° by default.
+
+    Within a DOM pixel the surface is treated as an opaque, constant-height
+    column. Use the nearest ray-entry distance of each higher cell; this is
+    conservative but does not invent detail below the native 1 m raster.
+    Coverage is measured by actual intersected ray length, not sample count.
+    """
+    if azimuth_step <= 0 or 360 % azimuth_step:
+        raise ValueError("Azimuth step must divide 360")
+    g = grid if prepared else prepare_surface(grid)
+    if affine.b != 0 or affine.d != 0 or affine.a <= 0 or affine.e >= 0:
+        raise GeoDataError("Rotated or invalid rasters are not supported")
     inv = ~affine
-    if affine.b != 0 or affine.d != 0:
-        raise GeoDataError("Rotated rasters are not supported")
     c0, r0 = inv @ (x, y)
-    r0, c0 = math.floor(r0), math.floor(c0)
-    if not (0 <= r0 < g.shape[0] and 0 <= c0 < g.shape[1]):
+    r, c = math.floor(r0), math.floor(c0)
+    if not (0 <= r < g.shape[0] and 0 <= c < g.shape[1]):
         raise GeoDataError("PV point not covered")
-    if not np.isfinite(g[r0, c0]):
+    if not np.isfinite(g[r, c]):
         raise GeoDataError("No valid DOM height at PV point")
-    z = site.panel_elevation_m if site.panel_elevation_m is not None else float(g[r0, c0]) + 0.3
-    step = min(abs(affine.a), abs(affine.e)) / 2
-    if step <= 0:
-        raise GeoDataError("Invalid pixel size")
-    dist = np.arange(max(step, site.exclusion_m + step), site.radius_m + 1e-8, step)
-    if not dist.size:
-        raise GeoDataError("No ray samples")
+    z = site.panel_elevation_m if site.panel_elevation_m is not None else float(g[r, c]) + .3
+    # An epsilon only avoids a zero-distance singularity at the observer.
+    start = max(1e-6, site.exclusion_m)
+    stop = float(site.radius_m)
+    if start >= stop:
+        raise GeoDataError("No ray interval")
     az = np.arange(0, 360, azimuth_step, dtype=float)
-    a = np.radians(az + true_north_bearing)[:, None]
-    xx = x + np.sin(a) * dist
-    yy = y + np.cos(a) * dist
-    cols, rows = inv @ (xx, yy)
-    rows, cols = np.floor(rows).astype(int), np.floor(cols).astype(int)
-    valid = (rows >= 0) & (rows < g.shape[0]) & (cols >= 0) & (cols < g.shape[1])
-    samples = np.where(valid, g[np.clip(rows, 0, g.shape[0]-1),
-                                np.clip(cols, 0, g.shape[1]-1)], np.nan)
-    finite = np.isfinite(samples)
-    fraction = float(finite.mean())
-    if not np.all(finite.any(axis=1)) or fraction < 0.95:
+    angle = np.radians(az + true_north_bearing)
+    dc, dr = np.sin(angle)/affine.a, np.cos(angle)/affine.e
+    cuts = np.sort(np.concatenate((np.full((len(az),1), start),
+        _axis_crossings(c0, dc, start, stop), _axis_crossings(r0, dr, start, stop),
+        np.full((len(az),1), stop)), axis=1), axis=1)
+    near, far = cuts[:, :-1], cuts[:, 1:]
+    length = far - near
+    mid = (near + far) * .5
+    col = np.floor(c0 + dc[:, None]*mid).astype(int)
+    row = np.floor(r0 + dr[:, None]*mid).astype(int)
+    valid = (length > 1e-8) & (row >= 0) & (row < g.shape[0]) & (col >= 0) & (col < g.shape[1])
+    heights = np.where(valid, g[np.clip(row, 0, g.shape[0]-1),
+                                np.clip(col, 0, g.shape[1]-1)], np.nan)
+    finite = np.isfinite(heights)
+    fraction = float(np.sum(np.where(finite,length,0))/(len(az)*(stop-start)))
+    if not np.all(finite.any(axis=1)) or fraction < .95:
         raise GeoDataError("Insufficient DSM coverage; forecast not silently unshaded")
-    elev = np.degrees(np.arctan2(samples - z, dist[None, :]))
-    heights = np.clip(np.nanmax(elev, axis=1), 0, 90)
-    return Horizon(tuple(az.tolist()), tuple(heights.tolist()), z, site.radius_m, fraction)
+    elev = np.degrees(np.arctan2(heights-z, np.maximum(near,1e-6)))
+    best=np.nanargmax(elev,axis=1)
+    horizon=np.clip(elev[np.arange(len(az)),best],0,90)
+    limiting=np.where(horizon>0,near[np.arange(len(az)),best],0.)
+    return Horizon(tuple(az.tolist()),tuple(horizon.tolist()),z,site.radius_m,min(1.,fraction),limiting_distance_m=tuple(limiting.tolist()))
 
 
 def read_surface_grid(data: bytes):

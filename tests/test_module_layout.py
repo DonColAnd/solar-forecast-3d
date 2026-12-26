@@ -38,7 +38,7 @@ def test_citygml_stream_local_only():
 
 
 def test_module_layout_mppt_validation_and_sample_height():
- l=layout(mod('A',0),mod('B',3,mppt=2,mode='micro'));pts=sample_points(l.modules[0],0);assert pts.shape==(3,3,3);assert pts[1,1,2]==10
+ l=layout(mod('A',0),mod('B',3,mppt=2,mode='micro'));pts=sample_points(l.modules[0],0);assert pts.shape==(3,9,3);assert pts[1,4,2]==10
  assert np.ptp(pts[:,:,2])==pytest.approx(.6)
  with pytest.raises(ValueError):layout(mod('A',0),mod('A',3))
  with pytest.raises(ValueError):layout(mod('A',0),mod('B',0))
@@ -52,7 +52,7 @@ def test_flat_geometric_horizon_from_one_raster():
  buf=io.BytesIO();tifffile.imwrite(buf,g,extratags=[(33550,'d',3,(1.,1.,0.),False),(33922,'d',6,(0.,0.,0.,tr.c,tr.f,0.),False),(34735,'H',16,(1,1,0,3,1024,0,1,1,1025,0,1,1,3072,0,1,25832),False)]);data=buf.getvalue()
  # flat test module above DSM
  l=layout({**mod('A',0),'tilt':0,'z':11});hs=geometry_horizons(SITE,l,data=data)
- assert len(hs['A'])==9 and all(max(h.elevation_degrees)==0 for h in hs['A'])
+ assert len(hs['A'])==27 and len(hs['A'][0].azimuth_degrees)==180 and all(max(h.elevation_degrees)==0 for h in hs['A'])
 
 
 def test_same_string_vs_independent_mppt_optimizers_and_micro():
