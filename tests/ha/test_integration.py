@@ -1,0 +1,115 @@
+"""Exercise the real Home Assistant Core flow manager and sensor platform.
+
+No production instance, private address, actual meter or live service is used.
+Only the network boundary is mocked; PVLib computation runs unchanged.
+"""
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+import pandas as pd
+import pytest
+pytest.importorskip("pytest_homeassistant_custom_component")
+from homeassistant import config_entries
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.components.energy.websocket_api import async_get_energy_platforms
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.solar_forecast_3d.const import DOMAIN
+from custom_components.solar_forecast_3d.address import Candidate
+from custom_components.solar_forecast_3d.geo import Horizon
+from custom_components.solar_forecast_3d.energy import async_get_solar_forecast
+
+GENERIC = {"latitude": 51.20, "longitude": 6.69}
+CANDIDATE = Candidate(51.19794, 6.69236, "Public reference, Neuss")
+ADDRESS = {"municipality": "Neuss", "street": "Markt", "house_number": "2", "send_address": True}
+ARRAY = {"name": "Generic test array", "location": GENERIC, "confirm_panel_center": True, "wp": 1000., "tilt": 30., "azimuth": 180., "radius_m": 150, "exclusion_m": 2.}
+
+@pytest.fixture
+def fake_services():
+    end = pd.Timestamp(datetime.now(timezone.utc)).floor("h")
+    index = pd.date_range(end - pd.Timedelta(hours=1), periods=48, freq="h")
+    weather = pd.DataFrame({"direct_normal_irradiance": 500., "diffuse_radiation": 100., "shortwave_radiation": 400., "temperature_2m": 5.}, index=index)
+    horizon = Horizon(tuple(range(0, 360, 10)), (10.,) * 36, 50., 150, 1.)
+    with patch("custom_components.solar_forecast_3d.coordinator.build_horizon", return_value=horizon), patch("custom_components.solar_forecast_3d.coordinator.download_weather", return_value=weather):
+        yield
+
+@pytest.mark.asyncio
+async def test_real_flow_address_consent_pin_confirmation_and_energy(hass, enable_custom_integrations, fake_services):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert result["type"] is FlowResultType.MENU
+    flow_id = result["flow_id"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "address"})
+    assert result["step_id"] == "address"
+    with patch("custom_components.solar_forecast_3d.config_flow.search_address", return_value=[CANDIDATE]) as lookup:
+        result = await hass.config_entries.flow.async_configure(flow_id, {**ADDRESS, "send_address": False})
+        assert result["errors"] == {"send_address": "consent_required"}
+        lookup.assert_not_called()
+        result = await hass.config_entries.flow.async_configure(flow_id, ADDRESS)
+        lookup.assert_called_once()
+    assert result["step_id"] == "array"
+    assert "Public reference" in result["description_placeholders"]["reference"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {**ARRAY, "confirm_panel_center": False})
+    assert result["errors"] == {"confirm_panel_center": "confirm_required"}
+    result = await hass.config_entries.flow.async_configure(flow_id, ARRAY)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["latitude"] == GENERIC["latitude"]
+    assert "street" not in result["data"] and "send_address" not in result["data"] and "location" not in result["data"]
+    await hass.async_block_till_done()
+    entry = result["result"]
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert coordinator.last_update_success and len(coordinator.data) == 48
+    sensors = [state for state in hass.states.async_all("sensor") if state.entity_id.startswith("sensor.generic_test_array_")]
+    assert len(sensors) == 5
+    assert all(state.state not in ("unavailable", "unknown") for state in sensors)
+    platforms = await async_get_energy_platforms(hass)
+    assert DOMAIN in platforms
+    forecast = await platforms[DOMAIN](hass, entry.entry_id)
+    assert len(forecast["wh_hours"]) == 48 and all(v >= 0 for v in forecast["wh_hours"].values())
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await async_get_solar_forecast(hass, entry.entry_id) is None
+
+
+@pytest.mark.asyncio
+async def test_real_flow_multiple_results_and_manual_fallback(hass, enable_custom_integrations, fake_services):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    flow_id = result["flow_id"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "address"})
+    with patch("custom_components.solar_forecast_3d.config_flow.search_address", return_value=[]):
+        result = await hass.config_entries.flow.async_configure(flow_id, ADDRESS)
+        assert result["errors"] == {"base": "address_not_found"}
+    with patch("custom_components.solar_forecast_3d.config_flow.search_address", return_value=[CANDIDATE, Candidate(51.2,6.7,"Second")]):
+        result = await hass.config_entries.flow.async_configure(flow_id, ADDRESS)
+        assert result["step_id"] == "candidate"
+        result = await hass.config_entries.flow.async_configure(flow_id, {"candidate": "1"})
+        assert result["step_id"] == "array" and result["description_placeholders"]["reference"] == "Second"
+    hass.config_entries.flow.async_abort(flow_id)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    flow_id = result["flow_id"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "address"})
+    with patch("custom_components.solar_forecast_3d.config_flow.search_address") as lookup:
+        result = await hass.config_entries.flow.async_configure(flow_id, {"manual_instead": True, "send_address": False})
+        lookup.assert_not_called()
+    assert result["step_id"] == "array"
+    hass.config_entries.flow.async_abort(flow_id)
+
+
+@pytest.mark.asyncio
+async def test_reconfigure_existing_entry(hass, enable_custom_integrations, fake_services):
+    old_data = {k:v for k,v in ARRAY.items() if k not in ("location", "confirm_panel_center")}
+    entry = MockConfigEntry(domain=DOMAIN,title="Generic test array",data={**old_data, **GENERIC})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id})
+    flow_id = result["flow_id"]
+    result = await hass.config_entries.flow.async_configure(flow_id, {"next_step_id": "manual"})
+    assert result["step_id"] == "array"
+    result = await hass.config_entries.flow.async_configure(flow_id, {**ARRAY,"wp": 1800.})
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
+    assert entry.data["wp"] == 1800.
+    await hass.async_block_till_done()
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

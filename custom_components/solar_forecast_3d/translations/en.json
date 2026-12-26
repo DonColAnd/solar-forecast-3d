@@ -2,22 +2,64 @@
   "config": {
     "step": {
       "user": {
-        "title": "Configure a PV array",
-        "description": "Experimental NRW integration. Check that the coordinates mark the centre of your panels, not the street entrance. Only coordinates are shared with the public NRW surface-data service and Open-Meteo. If elevation is omitted, the raster surface height plus 0.3 m is used.",
+        "title": "Choose a site",
+        "description": "Choose how to locate your PV array. No external address request is made unless you select address search.",
+        "menu_options": {
+          "manual": "Home Assistant location / map",
+          "address": "Search NRW building reference by address"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the PV array site or settings",
+        "menu_options": {
+          "manual": "Existing coordinates / map",
+          "address": "Search a new address"
+        }
+      },
+      "address": {
+        "title": "Find the building reference",
+        "description": "Search exact official municipality, street (as registered, e.g. Str. rather than Straße where necessary) and house number. Submitting with consent sends only those fields to Geobasis NRW. It is not a roof location. Choose manual instead to skip the lookup. No address is stored in this integration.",
+        "data": {
+          "municipality": "Municipality / city",
+          "street": "Official street name",
+          "house_number": "House number (digits)",
+          "house_suffix": "House number suffix, if any",
+          "send_address": "Send this entered address to Geobasis NRW",
+          "manual_instead": "Skip address search and use map instead"
+        }
+      },
+      "candidate": {
+        "title": "Select the matching house number",
+        "description": "Several building references matched. Pick the correct one, or use the manual map.",
+        "data": {
+          "candidate": "Building reference",
+          "manual_instead": "Use manual map instead"
+        }
+      },
+      "array": {
+        "title": "Confirm the solar array location",
+        "description": "Reference: {reference}. Move the pin to the centre of the actual PV modules, not the house entrance. The map uses Home Assistant's normal map provider; confirmed coordinates will be used with Geobasis NRW and Open-Meteo. If elevation is omitted, the DOM height plus 0.3 m is used.",
         "data": {
           "name": "Array name",
-          "latitude": "Latitude",
-          "longitude": "Longitude",
           "wp": "Installed DC peak power (Wp)",
           "tilt": "Panel tilt (degrees)",
           "azimuth": "Panel direction (0=N, 90=E, 180=S, 270=W)",
           "radius_m": "Surface data radius (m)",
           "exclusion_m": "Ignore objects immediately around panel centre (m)",
           "panel_elevation_m": "Optional absolute panel elevation (m, DSM vertical datum)",
-          "ac_limit_w": "Optional inverter limit for this array (W)"
+          "ac_limit_w": "Optional inverter limit for this array (W)",
+          "location": "PV array centre on the map",
+          "confirm_panel_center": "I have placed the pin at the centre of the PV modules"
         }
       }
     },
-    "error": {"invalid_site": "Invalid array or site outside the NRW data extent."}
+    "error": {
+      "invalid_site": "Invalid array or site outside the NRW data extent.",
+      "consent_required": "Confirm the one-time address lookup or choose the manual map.",
+      "invalid_address": "Enter a municipality, official street and numeric house number.",
+      "address_unavailable": "NRW building reference lookup unavailable or ambiguous. Try again or use the map.",
+      "address_not_found": "No exact match. Check the official street spelling or use the map.",
+      "confirm_required": "Confirm that the pin marks the PV module centre."
+    }
   }
 }

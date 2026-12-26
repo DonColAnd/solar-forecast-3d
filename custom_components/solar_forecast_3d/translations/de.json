@@ -2,22 +2,64 @@
   "config": {
     "step": {
       "user": {
-        "title": "PV-Fläche einrichten",
-        "description": "Experimentelle Integration für NRW. Bitte Koordinaten auf die Modulmitte setzen, nicht auf den Hauseingang. Die Koordinaten werden an die öffentlichen Dienste von Geobasis NRW und Open-Meteo übermittelt. Ohne Höhenangabe wird die Rasterhöhe plus 0,3 m genutzt.",
+        "title": "Standort wählen",
+        "description": "Wähle die Standortmethode. Eine externe Adressanfrage erfolgt nur bei Adresssuche und Zustimmung.",
+        "menu_options": {
+          "manual": "HA-Standort / Karte",
+          "address": "Adresse in NRW suchen"
+        }
+      },
+      "reconfigure": {
+        "title": "Standort oder Anlagenwerte ändern",
+        "menu_options": {
+          "manual": "Bisherige Koordinaten / Karte",
+          "address": "Neue Adresse suchen"
+        }
+      },
+      "address": {
+        "title": "Gebäudereferenz finden",
+        "description": "Gib Gemeinde, amtlichen Straßennamen (ggf. Str. statt Straße) und Hausnummer ein. Mit Zustimmung werden diese Angaben einmalig an Geobasis NRW gesendet. Der Treffer ist noch keine Dachposition; die Adresse wird nicht in der Integration gespeichert.",
+        "data": {
+          "municipality": "Gemeinde / Stadt",
+          "street": "Amtlicher Straßenname",
+          "house_number": "Hausnummer (Ziffern)",
+          "house_suffix": "Hausnummerzusatz, falls vorhanden",
+          "send_address": "Diese Adresse an Geobasis NRW senden",
+          "manual_instead": "Adresssuche überspringen und Karte nutzen"
+        }
+      },
+      "candidate": {
+        "title": "Passende Hausnummer auswählen",
+        "description": "Mehrere Gebäudereferenzen gefunden. Wähle den passenden Treffer oder die manuelle Karte.",
+        "data": {
+          "candidate": "Gebäudereferenz",
+          "manual_instead": "Manuelle Karte nutzen"
+        }
+      },
+      "array": {
+        "title": "Modulposition bestätigen",
+        "description": "Referenz: {reference}. Verschiebe den Pin auf die Mitte der tatsächlichen PV-Module, nicht den Hauseingang. Die Karte nutzt den üblichen HA-Kartendienst; bestätigte Koordinaten gehen an Geobasis NRW und Open-Meteo. Ohne Höhenangabe wird die DOM-Höhe plus 0,3 m genutzt.",
         "data": {
           "name": "Name der PV-Fläche",
-          "latitude": "Breitengrad",
-          "longitude": "Längengrad",
           "wp": "Installierte DC-Spitzenleistung (Wp)",
           "tilt": "Neigung (Grad)",
           "azimuth": "Ausrichtung (0=N, 90=O, 180=S, 270=W)",
           "radius_m": "Umgebungsradius (m)",
           "exclusion_m": "Nahbereich um Modulmitte ausschließen (m)",
           "panel_elevation_m": "Optional: absolute Modulhöhe (m, Höhenbezug des DOM)",
-          "ac_limit_w": "Optional: Wechselrichterlimit für diese Fläche (W)"
+          "ac_limit_w": "Optional: Wechselrichterlimit für diese Fläche (W)",
+          "location": "Mitte der PV-Module auf der Karte",
+          "confirm_panel_center": "Ich habe den Pin auf die Modulmitte gesetzt"
         }
       }
     },
-    "error": {"invalid_site": "Ungültige PV-Fläche oder Standort außerhalb des NRW-Datenbereichs."}
+    "error": {
+      "invalid_site": "Ungültige PV-Fläche oder Standort außerhalb des NRW-Datenbereichs.",
+      "consent_required": "Einmalige Adresssuche bestätigen oder die Karte nutzen.",
+      "invalid_address": "Gemeinde, amtlichen Straßennamen und numerische Hausnummer eingeben.",
+      "address_unavailable": "NRW-Gebäudereferenzsuche nicht verfügbar oder mehrdeutig. Erneut suchen oder Karte nutzen.",
+      "address_not_found": "Kein exakter Treffer. Amtliche Schreibweise prüfen oder Karte nutzen.",
+      "confirm_required": "Bestätige, dass der Pin die Modulmitte markiert."
+    }
   }
 }
