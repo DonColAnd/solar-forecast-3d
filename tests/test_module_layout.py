@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from affine import Affine
-from rasterio.io import MemoryFile
+import tifffile
 from custom_components.solar_forecast_3d.geo import Site,Horizon,projected_site,GeoDataError
 from custom_components.solar_forecast_3d.roofs import roof_plane,parse_roofs,tile_urls
 from custom_components.solar_forecast_3d.layout import Layout,sample_points,geometry_horizons
@@ -49,9 +49,7 @@ def test_module_layout_mppt_validation_and_sample_height():
 
 def test_flat_geometric_horizon_from_one_raster():
  x,y,_=projected_site(SITE);tr=Affine.translation(x-70,y+70)@Affine.scale(1,-1);g=np.zeros((140,140),dtype=np.float32)+10
- with MemoryFile() as mem:
-  with mem.open(driver='GTiff',height=140,width=140,count=1,dtype=g.dtype,crs='EPSG:25832',transform=tr) as dest:dest.write(g,1)
-  data=mem.read()
+ buf=io.BytesIO();tifffile.imwrite(buf,g,extratags=[(33550,'d',3,(1.,1.,0.),False),(33922,'d',6,(0.,0.,0.,tr.c,tr.f,0.),False),(34735,'H',16,(1,1,0,3,1024,0,1,1,1025,0,1,1,3072,0,1,25832),False)]);data=buf.getvalue()
  # flat test module above DSM
  l=layout({**mod('A',0),'tilt':0,'z':11});hs=geometry_horizons(SITE,l,data=data)
  assert len(hs['A'])==9 and all(max(h.elevation_degrees)==0 for h in hs['A'])

@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import io
+from functools import lru_cache
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import numpy as np
-from rasterio.io import MemoryFile
-from rasterio.warp import transform
+from affine import Affine
+from pyproj import Transformer
+from tifffile import TiffFile
 
 from .const import COVERAGE_ID, CRS, PROVIDER, WCS_URL
 
@@ -68,11 +71,15 @@ class Horizon:
                          self.azimuth_degrees, self.elevation_degrees, period=360)
 
 
+@lru_cache(maxsize=1)
+def _projection():
+    return Transformer.from_crs("EPSG:4326", CRS, always_xy=True)
+
+
 def projected_site(site: Site) -> tuple[float, float, float]:
     """UTM 32N coordinates and grid bearing of true north, in degrees."""
-    x, y = transform("EPSG:4326", CRS,
-                     [site.longitude, site.longitude],
-                     [site.latitude, site.latitude + 0.0001])
+    x, y = _projection().transform([site.longitude, site.longitude],
+                                  [site.latitude, site.latitude + 0.0001])
     north_bearing = math.degrees(math.atan2(x[1] - x[0], y[1] - y[0]))
     return x[0], y[0], north_bearing
 
@@ -157,14 +164,58 @@ def horizon_from_grid(grid, affine, x: float, y: float, site: Site,
     return Horizon(tuple(az.tolist()), tuple(heights.tolist()), z, site.radius_m, fraction)
 
 
+def read_surface_grid(data: bytes):
+    """Read the NRW single-band north-up GeoTIFF without GDAL.
+
+    Validate dimensions and georeferencing before decoding. NRW WCS returns
+    uncompressed float32 PixelIsArea rasters with EPSG:25832 and 1 m pixels.
+    Deflate is supported too; other encodings are rejected, not guessed.
+    """
+    if len(data) > MAX_DOWNLOAD:
+        raise GeoDataError("DSM response too large")
+    try:
+        with TiffFile(io.BytesIO(data)) as tf:
+            if len(tf.pages) != 1:
+                raise GeoDataError("Expected one DSM image")
+            page = tf.pages[0]
+            if len(page.shape) != 2 or not 0 < page.imagewidth * page.imagelength <= 5_000_000:
+                raise GeoDataError("DSM raster too large or not single band")
+            if page.dtype.kind not in "fiu" or page.dtype.itemsize > 8:
+                raise GeoDataError("Unsupported DSM sample format")
+            geotags = page.geotiff_tags or {}
+            if (geotags.get("ProjectedCSTypeGeoKey") != 25832
+                    or geotags.get("GTRasterTypeGeoKey") != 1):
+                raise GeoDataError("Unexpected DSM CRS or pixel registration")
+            if 34264 in page.tags:
+                raise GeoDataError("Rotated or transformed DSM grid unsupported")
+            scale = geotags.get("ModelPixelScale")
+            tiepoint = geotags.get("ModelTiepoint")
+            if scale is None or tiepoint is None or len(scale) != 3 or len(tiepoint) != 6:
+                raise GeoDataError("Missing or unsupported DSM georeferencing")
+            sx, sy, _ = scale
+            i, j, _, mx, my, _ = tiepoint
+            if not all(math.isfinite(v) for v in (*scale, *tiepoint)) or not (.9 <= sx <= 1.1 and .9 <= sy <= 1.1):
+                raise GeoDataError("Unexpected DOM1 resolution")
+            if int(page.compression) not in (1, 8, 32946) or int(page.predictor) != 1:
+                raise GeoDataError("Unsupported DSM compression or predictor")
+            transform = Affine(sx, 0, mx-i*sx, 0, -sy, my+j*sy)
+            grid = page.asarray()
+            if grid.shape != page.shape:
+                raise GeoDataError("Invalid DSM image dimensions")
+            grid = np.ma.masked_invalid(grid)
+            if 42113 in page.tags:
+                value = float(page.tags[42113].value)
+                if math.isfinite(value):
+                    grid = np.ma.masked_equal(grid, value)
+            return grid, transform
+    except GeoDataError:
+        raise
+    except Exception as exc:
+        raise GeoDataError("Unable to decode NRW GeoTIFF") from exc
+
+
 def build_horizon(site: Site, *, data: bytes | None = None) -> Horizon:
     """Compute a cached-size horizon from the real NRW GeoTIFF."""
     x, y, bearing = projected_site(site)
-    with MemoryFile(download_surface(site) if data is None else data) as mem, mem.open() as ds:
-        if ds.crs is None or ds.crs.to_epsg() != 25832:
-            raise GeoDataError("Unexpected DSM CRS")
-        if ds.width * ds.height > 5_000_000:
-            raise GeoDataError("DSM raster too large")
-        if not (0.9 <= abs(ds.transform.a) <= 1.1 and 0.9 <= abs(ds.transform.e) <= 1.1):
-            raise GeoDataError("Unexpected DOM1 resolution")
-        return horizon_from_grid(ds.read(1, masked=True), ds.transform, x, y, site, bearing)
+    grid, transform = read_surface_grid(download_surface(site) if data is None else data)
+    return horizon_from_grid(grid, transform, x, y, site, bearing)

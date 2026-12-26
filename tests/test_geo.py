@@ -53,3 +53,26 @@ def test_wcs_parameters():
 def test_wcs_outside_nrw():
     with pytest.raises(GeoDataError):
         coverage_url(Site(48.137, 11.575))
+
+
+def test_geotiff_crs_nodata_and_pixel_registration():
+    import io
+    import tifffile
+    from custom_components.solar_forecast_3d.geo import read_surface_grid, projected_site
+    x,y,b = projected_site(Site(51.19793923482879,6.692364154754317,150))
+    assert x==pytest.approx(338773.384,abs=.1)
+    assert y==pytest.approx(5674367.724,abs=.1)
+    def raster(crs=25832,registration=1,compression=None):
+        f=io.BytesIO()
+        g=np.full((10,10),10,dtype=np.float32);g[0,0]=-9999
+        tifffile.imwrite(f,g,compression=compression,extratags=[
+          (33550,'d',3,(1.,1.,0.),False),(33922,'d',6,(0.,0.,0.,x,y,0.),False),
+          (34735,'H',16,(1,1,0,3,1024,0,1,1,1025,0,1,registration,3072,0,1,crs),False),
+          (42113,'s',6,'-9999',False)])
+        return f.getvalue()
+    for compression in (None,'deflate'):
+        grid,aff=read_surface_grid(raster(compression=compression))
+        assert grid.mask[0,0] and grid[1,1]==10
+        assert aff @ (0,0)==pytest.approx((x,y))
+    for data in (raster(crs=4326),raster(registration=2),b'invalid'):
+        with pytest.raises(GeoDataError):read_surface_grid(data)

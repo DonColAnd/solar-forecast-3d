@@ -3,8 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass,asdict
 import math,re
 import numpy as np
-from rasterio.io import MemoryFile
-from .geo import Site,Horizon,projected_site,download_surface,horizon_from_grid,GeoDataError
+from .geo import Site,Horizon,projected_site,download_surface,horizon_from_grid,read_surface_grid,GeoDataError
 
 MAX_MODULES=80
 ID=re.compile(r"[A-Za-z0-9_-]{1,24}\Z")
@@ -74,13 +73,11 @@ def geometry_horizons(site:Site,layout:Layout,*,data:bytes|None=None):
     margin=validate_extent(site,layout)
     expanded=Site(site.latitude,site.longitude,site.radius_m+margin,None,site.exclusion_m)
     result={}
-    with MemoryFile(download_surface(expanded) if data is None else data) as mem,mem.open() as ds:
-        if ds.crs is None or ds.crs.to_epsg()!=25832 or ds.width*ds.height>5_000_000 or not (.9<=abs(ds.transform.a)<=1.1 and .9<=abs(ds.transform.e)<=1.1):raise GeoDataError("Unexpected module DSM grid")
-        grid=ds.read(1,masked=True)
-        for m in layout.modules:
-            hs=[]
-            for px,py,pz in sample_points(m,bearing).reshape(-1,3):
-                point=Site(site.latitude,site.longitude,site.radius_m,float(pz),site.exclusion_m)
-                hs.append(horizon_from_grid(grid,ds.transform,x+px,y+py,point,bearing,azimuth_step=5))
-            result[m.id]=hs
+    grid,transform=read_surface_grid(download_surface(expanded) if data is None else data)
+    for m in layout.modules:
+        hs=[]
+        for px,py,pz in sample_points(m,bearing).reshape(-1,3):
+            point=Site(site.latitude,site.longitude,site.radius_m,float(pz),site.exclusion_m)
+            hs.append(horizon_from_grid(grid,transform,x+px,y+py,point,bearing,azimuth_step=5))
+        result[m.id]=hs
     return result

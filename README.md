@@ -2,7 +2,7 @@
 
 Experimental Home Assistant integration for **site-specific solar production forecasting with actual local surface heights**. Started for NRW, Germany.
 
-## Alpha 3 status
+## Alpha 4 status
 
 - Download real, geographically bounded Geobasis NRW DOM1 data (1 m GeoTIFF) via WCS 2.0.1.
 - Derive a true-north 360-degree horizon at the centre of each PV array from nearby buildings, vegetation and terrain.
@@ -11,7 +11,7 @@ Experimental Home Assistant integration for **site-specific solar production for
 - Expose today/tomorrow production, estimated shading losses, and current-hour forecast power. Experimental native Energy forecast provider.
 - One Home Assistant entry per inverter/system with independent roof orientations, strings, MPPT inputs and a shared optional AC limit.
 
-**Status:** Alpha 3 adds LoD2 roof detection and Module Studio, including per-module shading and electrical topology estimates. Alpha 2 introduced optional address search and a map pin. The core pipeline has been verified with public NRW data; HA Core 2026.10.4 tests use isolated instances and mocked external services. Production installation and prediction accuracy have not been verified.
+**Status:** Alpha 4 replaces the GDAL/Rasterio runtime with GeoTIFF and PROJ libraries that have HAOS-compatible wheels. Alpha 3 adds LoD2 roof detection and Module Studio, including per-module shading and electrical topology estimates. Alpha 2 introduced optional address search and a map pin. The core pipeline has been verified with public NRW data; HA Core 2026.10.4 tests use isolated instances and mocked external services. Production installation and prediction accuracy have not been verified.
 
 ## Run the standalone prototype
 
@@ -57,7 +57,7 @@ Open `demo/module-studio.html` through a local static web server for an interact
 - 1 m DSM and 5° rays with nine points per module approximate geometric shading. Narrow shadows, self-shadows near the sampled point, distant obstructions, seasonal foliage and diffuse sky occlusion may be missed. Legacy single-point mode still uses 2° rays.
 - Electrical estimates use three approximate bypass groups, piecewise I-V curves, common series current and shared MPPT voltage for parallel strings. Optimizers are idealized with conversion loss; they cannot restore missing irradiance. Actual inverter MPPT voltage/current operating limits, manufacturer-specific optimizer/string behaviour and cell-level modelling remain open. This is not electrical design/installation validation.
 - Weather is hourly, not a 5-minute forecast; five-minute internal samples integrate geometry. The simple thermal model and shared AC cap are not calibrated.
-- Native libraries (rasterio/GDAL, pvlib) need compatible Python wheels on the target HA architecture.
+- The GeoTIFF reader avoids GDAL compilation; pyproj and pvlib dependencies require compatible wheels for the target HA architecture. NRW uncompressed and deflate TIFF with EPSG:25832 and PixelIsArea are supported.
 - Static horizons are cached until relevant site/layout settings change. Official LoD2 GML tiles can be large (bounded to 160 MB per tile). Roof data are fetched explicitly, not continuously.
 - Validate installed geometry, electrical configuration and predicted versus measured production before using this for automatic EV/battery decisions.
 
@@ -86,6 +86,6 @@ Sources:
 - [ ] Historical production calibration, EVCC validation.
 - [ ] Interactive 3D visualisation and HACS release.
 
-## Alpha 3 test environments
+## Alpha 4 test environments
 
 Standalone tests: `python -m pytest -q tests/test_address.py tests/test_geo.py tests/test_forecast.py tests/test_module_layout.py`. HA Core test environment: Python 3.14, `pytest-homeassistant-custom-component==0.13.375` (Home Assistant 2026.10.4), `habluetooth==7.1.2`, `bleak==3.0.2`, `bluetooth-auto-recovery==1.6.4` (matching that HA version's Bluetooth manifest). Run `python -m pytest -q -o asyncio_mode=auto tests/ha`. These tests use no production HA instance or private address.

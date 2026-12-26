@@ -24,3 +24,10 @@
 - Four isolated HA Core 2026.10.4 tests passed, including admin-only layout access, rejection of unconfirmed writes, save/reload/forecast/clear and Energy provider.
 - Two local headless Chrome smoke tests passed at 400 and 1200 px, including module grid placement, MPPT/string selection, optimizer editing, explicit save, time slider and grouped loss display. The browser demo uses synthetic fixtures.
 - Production HA frontend, actual roof/module configuration and calibration against measured production remain untested. No production settings were changed.
+
+## Alpha 4 HAOS compatibility (26 December 2026)
+
+- Live Marketplace Alpha 3 installation succeeded, but config flow failed because HAOS Python 3.14 could not build Rasterio/GDAL. Alpha 4 replaces Rasterio with tifffile, pyproj and affine.
+- PyPI publishes universal tifffile/affine/PVLib wheels and CPython 3.14 musllinux x86_64/aarch64 wheels for pyproj, NumPy, pandas, SciPy and h5py (latest verified versions). Actual HA package resolution remains to be verified on device.
+- 29 core tests and four isolated HA Core tests passed. Strict CRS/pixel registration, invalid TIFF, no-data masking, uncompressed/deflate and projection reference are covered.
+- Live NRW GeoTIFF at the public Neuss test point decoded without GDAL; 100% valid horizon samples, 72 finite hourly forecast intervals and module/aggregate energy conservation.
