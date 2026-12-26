@@ -46,8 +46,8 @@ class Obstruction:
         if not isinstance(data,dict) or not isinstance(data.get('id'),str) or not ID.fullmatch(data['id']):
             raise ValueError("Invalid obstacle ID")
         kind=data.get('kind')
-        if kind not in ('solid','deciduous') or data.get('confirmed') is not True:
-            raise ValueError("Explicitly confirm a solid obstacle or deciduous canopy")
+        if kind not in ('solid','deciduous','evergreen') or data.get('confirmed') is not True:
+            raise ValueError("Explicitly confirm a solid obstacle or canopy")
         x,y=(bounded(data.get(k),-80,80) for k in ('x','y'))
         radius=bounded(data.get('radius'),.05,15)
         base,top=(bounded(data.get(k),-100,3000) for k in ('base_z','top_z'))
@@ -56,6 +56,8 @@ class Obstruction:
         if kind=='solid':
             return cls(data['id'],kind,x,y,radius,base,top,True)
         on=bounded(data.get('leaf_on_transmission'),0,1)
+        if kind=='evergreen':
+            return cls(data['id'],kind,x,y,radius,base,top,True,on,on)
         off=bounded(data.get('leaf_off_transmission'),0,1)
         if off<on:raise ValueError("Leaf-off transmission must be at least leaf-on transmission")
         start,end=month(data.get('leaf_start_month')),month(data.get('leaf_end_month'))
@@ -64,6 +66,7 @@ class Obstruction:
     def transmission(self, months):
         months=np.asarray(months)
         if self.kind=='solid':return np.zeros_like(months,dtype=float)
+        if self.kind=='evergreen':return np.full_like(months,self.leaf_on_transmission,dtype=float)
         a,b=self.leaf_start_month,self.leaf_end_month
         leaf_on=(months>=a)&(months<=b) if a<=b else (months>=a)|(months<=b)
         return np.where(leaf_on,self.leaf_on_transmission,self.leaf_off_transmission)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 globalThis.HTMLElement=class{};globalThis.customElements={get:()=>false,define:()=>{}};globalThis.window={};
 const src=await readFile(new URL('../custom_components/solar_forecast_3d/module-studio.js',import.meta.url));
-const {aerialPlacement,mergeRoofFaces,suggestedRoof,moduleVertices3d,roofPreview,gridModules}=await import('data:text/javascript;base64,'+src.toString('base64'));
+const {aerialPlacement,mergeRoofFaces,suggestedRoof,moduleVertices3d,roofPreview,gridModules,vegetationObstacle,vegetationBoxes,validateObstacle}=await import('data:text/javascript;base64,'+src.toString('base64'));
 const photo={data_url:'data:image/jpeg;base64,/9j/2Q==',half_extent_m:80};assert.deepEqual(aerialPlacement(photo),{x:-80,y:-80,width:160,height:160});assert.equal(aerialPlacement({...photo,data_url:'javascript:alert(1)'}),null);assert.equal(aerialPlacement({...photo,half_extent_m:900}),null);
 const base={slope:0,azimuth:null,z0:20,dzdx:0,dzdy:0};const left={...base,id:'a',points:[[-3,-3,20],[3,-3,20],[3,3,20]]};const right={...base,id:'b',points:[[-3,-3,20],[3,3,20],[-3,3,20]]};const joined=mergeRoofFaces([left,right]);assert.equal(joined.length,1);assert.equal(joined[0].points.length,4);assert.equal(suggestedRoof(joined).id,joined[0].id);assert.deepEqual(left.points,[[-3,-3,20],[3,-3,20],[3,3,20]]);
 const separate={...base,id:'c',points:[[4,4,20],[5,4,20],[5,5,20]]};assert.equal(mergeRoofFaces([...joined,separate]).length,2);
@@ -12,3 +12,9 @@ const m={id:'M1',x:0,y:0,z:20.25,azimuth:180,tilt:30,width:1,height:2,wp:445,mpp
 assert.equal(gridModules([0,0],m,2,2,.05,2,joined[0]).length,4);
 const p=roofPreview(joined,[m],2,10,()=> '#425a89');const turned=roofPreview(joined,[m],2,10,()=> '#425a89',125);assert.equal(p.faces.length,2);assert(p.faces.some(x=>x.id==='M1'));assert.notDeepEqual(p.faces,turned.faces);
 console.log('PASS orthophoto alignment, conservative roof merge, layout placement and 3D module projection');
+
+const c={id:'V01',x:10,y:15,bounds:[8,13,12,17],equivalent_radius_m:2,top_elevation_estimate_m:28,leaf_type_hint:'deciduous_possible'};
+const draft=vegetationObstacle(c);assert.equal(draft.kind,'deciduous');assert.equal(draft.base_z,null);assert.equal(draft.confirmed,false);assert.throws(()=>validateObstacle(draft));assert.throws(()=>validateObstacle({...draft,confirmed:true}));assert.equal(validateObstacle({...draft,base_z:21,confirmed:true}).top_z,28);
+assert.equal(vegetationObstacle({...c,leaf_type_hint:'unknown'}).kind,'solid');assert.equal(vegetationObstacle({...c,leaf_type_hint:'evergreen_possible'}).kind,'evergreen');
+assert.match(vegetationBoxes({candidates:[c]},'V01'),/fill-opacity="0.25"/);assert.match(vegetationBoxes({candidates:[c]},null),/fill-opacity="0.09"/);assert.equal(vegetationBoxes({candidates:[{...c,bounds:['<img',0,1,1]}]},null),'');
+console.log('PASS vegetation overlay, explicit canopy confirmation, editable lower crown height and conservative unknown fallback');

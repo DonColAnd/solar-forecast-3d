@@ -116,3 +116,10 @@ def test_exact_cell_traversal_includes_corner_crossing_and_marker():
     assert h.elevation_degrees[k]==pytest.approx(math.degrees(math.atan2(3,2.-x)))
     assert h.limiting_distance_m[k]==pytest.approx(2.-x)
     assert h.valid_fraction==pytest.approx(1)
+
+def test_evergreen_transmission_constant_and_confirmed():
+    with pytest.raises(ValueError):obstacle(kind='evergreen',leaf_on_transmission=.2,confirmed=False)
+    with pytest.raises(ValueError):obstacle(kind='evergreen',leaf_on_transmission=1.2)
+    evergreen=obstacle(kind='evergreen',leaf_on_transmission=.2,leaf_off_transmission=.8)
+    assert np.allclose(evergreen.transmission([1,4,8,12]),.2)
+    assert evergreen.leaf_off_transmission==evergreen.leaf_on_transmission
