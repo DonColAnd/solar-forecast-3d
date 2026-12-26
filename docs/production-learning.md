@@ -23,7 +23,7 @@ The integration does not control any device or modify the input entities.
   geometry-aware forecast issued 5–90 minutes before the hour starts.
   Preserve its issuance timestamp, modeled/unshaded AC Wh, solar azimuth
   and elevation at the hour midpoint, Open-Meteo preceding-hour means of
-  GHI/DNI/DHI and direct share, and modeled AC clipping flag. Never
+  GHI/DNI/DHI and direct share, modeled direct/diffuse/electrical DC losses, ambient temperature and modeled AC clipping flag. Never
   overwrite the frozen row with a forecast calculated during/after that
   interval. Reconstructed past modeled values are not archived predictions.
 * Sample the selected counters once per minute. Match readings to their

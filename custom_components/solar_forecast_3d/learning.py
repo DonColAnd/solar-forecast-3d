@@ -41,6 +41,11 @@ class Forecast:
     ghi: float
     beam_share: float
     clipped: bool
+    direct_dc_loss_wh: float | None = None
+    diffuse_dc_loss_wh: float | None = None
+    electrical_dc_loss_wh: float | None = None
+    ac_clipping_wh: float | None = None
+    temperature_c: float | None = None
 
     def valid(self) -> bool:
         return (self.start % HOUR == 0 and
@@ -48,7 +53,10 @@ class Forecast:
                 all(isfinite(x) for x in (self.wh, self.unshaded_wh, self.azimuth, self.elevation,
                                          self.dni, self.dhi, self.ghi, self.beam_share)) and
                 min(self.wh, self.unshaded_wh, self.dni, self.dhi, self.ghi) >= 0 and
-                0 <= self.azimuth < 360 and -90 <= self.elevation <= 90 and 0 <= self.beam_share <= 1)
+                0 <= self.azimuth < 360 and -90 <= self.elevation <= 90 and 0 <= self.beam_share <= 1 and
+                all(x is None or isfinite(x) and x >= 0 for x in
+                    (self.direct_dc_loss_wh,self.diffuse_dc_loss_wh,self.electrical_dc_loss_wh,self.ac_clipping_wh)) and
+                (self.temperature_c is None or isfinite(self.temperature_c)))
 
     @property
     def day(self):
@@ -204,8 +212,16 @@ def forecast_rows(frame: pd.DataFrame, weather: pd.DataFrame, site, ac_limit_w=N
         beam_h = dni*max(0.,sin(radians(a.apparent_elevation)))
         share = beam_h / (beam_h + dhi) if beam_h+dhi > 0 else 0.
         clipped = p.get("ac_clipping_wh",0.) > 1. or (ac_limit_w is not None and p.wh >= .95*ac_limit_w)
+        # Keep Alpha 6 model losses in their original DC/AC units; never
+        # subtract them again. A learned residual is relative to shaded AC Wh.
+        def optional(row,key):
+            v=row.get(key)
+            return float(v) if v is not None and isfinite(float(v)) else None
         rows.append(Forecast(int(ts.timestamp()),issued,float(p.wh),float(p.unshaded_wh),
-                             float(a.azimuth),float(a.apparent_elevation),dni,dhi,ghi,float(share),bool(clipped)))
+                             float(a.azimuth),float(a.apparent_elevation),dni,dhi,ghi,float(share),bool(clipped),
+                             optional(p,"direct_dc_loss_wh"),optional(p,"diffuse_dc_loss_wh"),
+                             optional(p,"electrical_dc_loss_wh"),optional(p,"ac_clipping_wh"),
+                             optional(w,"temperature_2m")))
     return rows
 
 

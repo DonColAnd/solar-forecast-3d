@@ -3,9 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass,asdict
 import math,re
 import numpy as np
-from .geo import Site,Horizon,projected_site,download_surface,horizon_from_grid,read_surface_grid,GeoDataError
+from .geo import Site,Horizon,projected_site,download_surface,horizon_from_grid,read_surface_grid,prepare_surface,GeoDataError
+from .obstructions import Obstruction,MAX_OBSTACLES
 
 MAX_MODULES=80
+HORIZON_MODEL=2
+HORIZON_AZIMUTH_STEP=2
+POINTS_PER_GROUP=9
+SAMPLES_PER_MODULE=3*POINTS_PER_GROUP
 ID=re.compile(r"[A-Za-z0-9_-]{1,24}\Z")
 
 
@@ -32,6 +37,7 @@ class Module:
 class Layout:
     mppt_count:int
     modules:tuple[Module,...]
+    obstacles:tuple[Obstruction,...]=()
 
     @classmethod
     def from_dict(cls,data):
@@ -44,40 +50,61 @@ class Layout:
         for p in range(1,count+1):
             group=[m for m in modules if m.mppt==p]
             if any(m.mode=="micro" for m in group) and len(group)>1:raise ValueError("Assign each microinverter module to its own MPPT")
-        return cls(count,modules)
+        items=data.get("obstacles",[])
+        if not isinstance(items,list) or len(items)>MAX_OBSTACLES:raise ValueError("At most 16 additional obstacles")
+        obstacles=tuple(Obstruction.from_dict(o) for o in items)
+        if len({o.id for o in obstacles})!=len(obstacles):raise ValueError("Duplicate obstacle ID")
+        return cls(count,modules,obstacles)
 
-    def as_json(self):return {"mppt_count":self.mppt_count,"modules":[asdict(m) for m in self.modules]}
+    def as_json(self):return {"mppt_count":self.mppt_count,"modules":[asdict(m) for m in self.modules],"obstacles":[asdict(o) for o in self.obstacles]}
 
 
-def sample_points(m:Module,bearing:float):
-    """Nine surface points, three horizontal substrings x three points each.
+def sample_points(m:Module,bearing:float,points_per_group:int=POINTS_PER_GROUP):
+    """Three approximate bypass groups, each sampled on a 3×3 cell-centred grid.
 
-    Height follows downhill azimuth; width is perpendicular. Tilt projected into
-    map plane. Bypass group orientation is approximate (not a datasheet circuit).
+    Total 27 points; area weights are equal. The optional 3-point group is
+    retained only for old test/synthetic callers, not the new cache format.
     """
+    if points_per_group not in (3,9):raise ValueError("Unsupported module sample count")
     az=math.radians(m.azimuth+bearing);t=math.radians(m.tilt)
     down=np.array([math.sin(az)*math.cos(t),math.cos(az)*math.cos(t),-math.sin(t)])
     across=np.array([math.cos(az),-math.sin(az),0.])
-    center=np.array([m.x,m.y,m.z])
-    return np.asarray([[center+across*(i*m.width/3)+down*(j*m.height/3) for j in (-1,0,1)] for i in (-1,0,1)])
+    center=np.array([m.x,m.y,m.z]);n=points_per_group//3
+    return np.asarray([[center+across*((g+(i+.5)/n-1.5)*m.width/3)+down*(j*m.height/3)
+                        for i in range(n) for j in (-1,0,1)] for g in range(3)])
+
+
+def _intersects_module(obj,m,bearing):
+    """Conservative XY circle/plan-rectangle + vertical extent check."""
+    angle=math.radians(m.azimuth+bearing);tilt=math.radians(m.tilt)
+    dx,dy=obj.x-m.x,obj.y-m.y
+    u=dx*math.cos(angle)-dy*math.sin(angle);v=dx*math.sin(angle)+dy*math.cos(angle)
+    dist=math.hypot(max(0,abs(u)-m.width/2),max(0,abs(v)-m.height*math.cos(tilt)/2))
+    dz=m.height*math.sin(tilt)/2
+    return dist<obj.radius and obj.base_z<m.z+dz and obj.top_z>m.z-dz
 
 
 def validate_extent(site:Site,layout:Layout):
+    if layout.obstacles:
+        _,_,bearing=projected_site(site)
+        if any(_intersects_module(o,m,bearing) for o in layout.obstacles for m in layout.modules):
+            raise ValueError("Obstacle intersects module envelope; verify position and elevations")
     margin=math.ceil(max(math.hypot(m.x,m.y)+math.hypot(m.width,m.height) for m in layout.modules))
     if site.radius_m+margin>1000:raise ValueError("Reduce scan radius or layout extent to stay under 1000 m")
     return margin
 
 def geometry_horizons(site:Site,layout:Layout,*,data:bytes|None=None):
-    """One 1m raster download for installation, 9 points per module, 5° rays."""
+    """Native 1 m raster, 27 points/module, exact cell crossing, 2° rays."""
     x,y,bearing=projected_site(site)
     margin=validate_extent(site,layout)
     expanded=Site(site.latitude,site.longitude,site.radius_m+margin,None,site.exclusion_m)
     result={}
     grid,transform=read_surface_grid(download_surface(expanded) if data is None else data)
+    grid=prepare_surface(grid)
     for m in layout.modules:
         hs=[]
         for px,py,pz in sample_points(m,bearing).reshape(-1,3):
             point=Site(site.latitude,site.longitude,site.radius_m,float(pz),site.exclusion_m)
-            hs.append(horizon_from_grid(grid,transform,x+px,y+py,point,bearing,azimuth_step=5))
+            hs.append(horizon_from_grid(grid,transform,x+px,y+py,point,bearing,azimuth_step=HORIZON_AZIMUTH_STEP,prepared=True))
         result[m.id]=hs
     return result

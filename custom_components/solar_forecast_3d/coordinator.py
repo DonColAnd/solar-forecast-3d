@@ -9,7 +9,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import DOMAIN
 from .geo import Horizon, Site, build_horizon
 from .forecast import Array, compute_forecast, download_weather
-from .layout import Layout, geometry_horizons
+from .layout import Layout, geometry_horizons, HORIZON_MODEL, SAMPLES_PER_MODULE
 from .module_forecast import compute_layout_forecast
 from .learning_ha import ProductionLearning
 
@@ -29,6 +29,7 @@ class SolarCoordinator(DataUpdateCoordinator):
         self.learning = ProductionLearning(hass, entry, self.site, self.array, self.layout)
         self.module_forecast = None
         self.module_horizons = None
+        self.sky_cache = {}
         self.roof_cache = None
         self.roof_loading = False
         self.aerial_cache = None
@@ -42,30 +43,30 @@ class SolarCoordinator(DataUpdateCoordinator):
             if self.layout is not None:
                 if self.module_horizons is None:
                     stored = await self.module_store.async_load()
-                    identity = {"site": asdict(self.site), "layout": self.layout.as_json(), "model": 1}
+                    identity = {"site": asdict(self.site), "layout": self.layout.as_json(), "model": HORIZON_MODEL}
                     if stored and stored.get("identity") == identity:
                         try:
                             self.module_horizons = {k:[Horizon(**h) for h in hs] for k,hs in stored["horizons"].items()}
-                            if set(self.module_horizons) != {m.id for m in self.layout.modules} or any(len(hs)!=9 for hs in self.module_horizons.values()):
+                            if set(self.module_horizons) != {m.id for m in self.layout.modules} or any(len(hs)!=SAMPLES_PER_MODULE for hs in self.module_horizons.values()):
                                 self.module_horizons = None
                         except (ValueError,TypeError,KeyError):self.module_horizons = None
                     if self.module_horizons is None:
                         self.module_horizons = await self.hass.async_add_executor_job(geometry_horizons, self.site, self.layout)
                         await self.module_store.async_save({"identity": identity, "horizons": {k:[asdict(h) for h in hs] for k,hs in self.module_horizons.items()}})
                 weather = await self.hass.async_add_executor_job(download_weather, self.site)
-                self.module_forecast = await self.hass.async_add_executor_job(compute_layout_forecast, self.site, self.layout, self.module_horizons, weather, self.array.ac_limit_w)
+                self.module_forecast = await self.hass.async_add_executor_job(compute_layout_forecast, self.site, self.layout, self.module_horizons, weather, self.array.ac_limit_w, self.array.derate, self.sky_cache)
                 await self.learning.async_prepare(self.module_forecast.aggregate, weather)
                 return self.module_forecast.aggregate
             if self.horizon is None:
                 saved = await self.store.async_load()
-                if saved and saved.get("site") == asdict(self.site):
+                if saved and saved.get("site") == asdict(self.site) and saved.get("model") == HORIZON_MODEL:
                     try:
                         self.horizon = Horizon(**saved["horizon"])
                     except (ValueError, TypeError, KeyError):
                         self.horizon = None
                 if self.horizon is None:
                     self.horizon = await self.hass.async_add_executor_job(build_horizon, self.site)
-                    await self.store.async_save({"site": asdict(self.site),
+                    await self.store.async_save({"site": asdict(self.site), "model": HORIZON_MODEL,
                                                  "horizon": asdict(self.horizon)})
             weather = await self.hass.async_add_executor_job(download_weather, self.site)
             physical = await self.hass.async_add_executor_job(

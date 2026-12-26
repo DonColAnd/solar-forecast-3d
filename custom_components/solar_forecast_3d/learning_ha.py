@@ -18,6 +18,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN, VERSION
+from .layout import HORIZON_MODEL
 from .learning import (LearningArchive, Sample, MODEL_VERSION,
                        forecast_rows, infer)
 
@@ -65,7 +66,7 @@ class ProductionLearning:
         self.store=Store(hass,1,f"{DOMAIN}.{entry.entry_id}.production_learning")
         # A model / layout / sensor change invalidates prior residuals, not the
         # integration's physical forecast. Never blend ratios across versions.
-        identity={"model":MODEL_VERSION,"physical_version":VERSION,
+        identity={"model":MODEL_VERSION,"physical_version":VERSION,"horizon_model":HORIZON_MODEL,
                   "config":dict(entry.data),"options":dict(entry.options)}
         self.identity=sha256(json.dumps(identity,sort_keys=True,default=str).encode()).hexdigest()
         self.archive=LearningArchive()
@@ -126,6 +127,8 @@ class ProductionLearning:
             out.append({"time":datetime.fromtimestamp(f.start,timezone.utc).isoformat(),
                         "wh":f.wh,"corrected_wh":f.wh*(p.factor if p else 1.),
                         "modeled_loss_fraction":f.modeled_loss,
+                        "direct_dc_loss_wh":f.direct_dc_loss_wh,"diffuse_dc_loss_wh":f.diffuse_dc_loss_wh,
+                        "electrical_dc_loss_wh":f.electrical_dc_loss_wh,"ac_clipping_wh":f.ac_clipping_wh,
                         "sun_azimuth":f.azimuth,"sun_elevation":f.elevation,
                         **(asdict(p) if p else {"factor":1.,"classification":"not_future","confidence":"none",
                                                "days":0,"median_ratio":None,"neighbor_ratio":None,
@@ -190,6 +193,11 @@ class ProductionLearning:
                  "physical_wh":o.forecast.wh,"actual_wh":o.actual_wh,
                  "unshaded_wh":o.forecast.unshaded_wh,
                  "modeled_loss_fraction":o.forecast.modeled_loss,
+                 "direct_dc_loss_wh":o.forecast.direct_dc_loss_wh,
+                 "diffuse_dc_loss_wh":o.forecast.diffuse_dc_loss_wh,
+                 "electrical_dc_loss_wh":o.forecast.electrical_dc_loss_wh,
+                 "ac_clipping_wh":o.forecast.ac_clipping_wh,
+                 "forecast_temperature_c":o.forecast.temperature_c,
                  "sun_azimuth":o.forecast.azimuth,"sun_elevation":o.forecast.elevation,
                  "forecast_dni":o.forecast.dni,"forecast_ghi":o.forecast.ghi,
                  "local_ghi":o.local_ghi,"quality":o.reason,
