@@ -262,3 +262,17 @@ async def test_learning_archives_alpha6_raw_shading_and_layout_change_resets_ide
         assert geometry.call_count==2
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+@pytest.mark.asyncio
+async def test_vegetation_admin_ws_no_layout_or_forecast_change(hass,enable_custom_integrations,fake_services,hass_ws_client,hass_read_only_access_token):
+    entry=MockConfigEntry(domain=DOMAIN,title='Vegetation test',data={**{k:v for k,v in ARRAY.items() if k not in ('location','confirm_panel_center')},**GENERIC});entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id);await hass.async_block_till_done()
+    client=await hass_ws_client();readonly=await hass_ws_client(access_token=hass_read_only_access_token)
+    cmd={'type':'solar_forecast_3d/vegetation','entry_id':entry.entry_id}; result={'candidates':[{'id':'V01','manual_confirmation_required':True}],'manual_confirmation_required':True}
+    c=hass.data[DOMAIN][entry.entry_id]; old_layout=entry.options; old_data=c.data
+    with patch('custom_components.solar_forecast_3d.vegetation_ws.fetch_vegetation',return_value=result) as scan:
+        await readonly.send_json_auto_id(cmd);reply=await readonly.receive_json();assert not reply['success'];scan.assert_not_called()
+        for _ in range(2):
+            await client.send_json_auto_id(cmd);reply=await client.receive_json();assert reply['success'] and reply['result']==result
+        assert scan.call_count==1 and entry.options==old_layout and c.data is old_data
+    assert await hass.config_entries.async_unload(entry.entry_id);await hass.async_block_till_done()

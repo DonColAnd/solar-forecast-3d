@@ -5,10 +5,12 @@ from pathlib import Path
 async def async_setup(hass, config):
     from .const import DOMAIN
     from .ws import register
+    from .vegetation_ws import register_vegetation
     from homeassistant.components.http import StaticPathConfig
     from homeassistant.components.frontend import add_extra_js_url, DATA_EXTRA_MODULE_URL
     hass.data.setdefault(DOMAIN,{})
     register(hass)
+    register_vegetation(hass)
     if getattr(hass,"http",None) is not None:
         url="/solar_forecast_3d/module-studio.js"
         await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).parent/"module-studio.js"),False)])
