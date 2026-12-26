@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Configure a PV array",
+        "description": "Experimental NRW integration. Check that the coordinates mark the centre of your panels, not the street entrance. Only coordinates are shared with the public NRW surface-data service and Open-Meteo. If elevation is omitted, the raster surface height plus 0.3 m is used.",
+        "data": {
+          "name": "Array name",
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "wp": "Installed DC peak power (Wp)",
+          "tilt": "Panel tilt (degrees)",
+          "azimuth": "Panel direction (0=N, 90=E, 180=S, 270=W)",
+          "radius_m": "Surface data radius (m)",
+          "exclusion_m": "Ignore objects immediately around panel centre (m)",
+          "panel_elevation_m": "Optional absolute panel elevation (m, DSM vertical datum)",
+          "ac_limit_w": "Optional inverter limit for this array (W)"
+        }
+      }
+    },
+    "error": {"invalid_site": "Invalid array or site outside the NRW data extent."}
+  }
+}

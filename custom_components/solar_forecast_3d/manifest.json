@@ -1,0 +1,11 @@
+{
+  "domain": "solar_forecast_3d",
+  "name": "Solar Forecast 3D",
+  "version": "0.1.0-alpha.1",
+  "config_flow": true,
+  "codeowners": ["@DonColAnd"],
+  "documentation": "https://github.com/DonColAnd/solar-forecast-3d",
+  "iot_class": "cloud_polling",
+  "integration_type": "service",
+  "requirements": ["rasterio==1.5.2", "pvlib==0.16.2"]
+}

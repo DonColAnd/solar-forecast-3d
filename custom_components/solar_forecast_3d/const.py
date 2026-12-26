@@ -1,0 +1,8 @@
+"""Shared constants."""
+DOMAIN = "solar_forecast_3d"
+VERSION = "0.1.0a1"
+PROVIDER = "Geobasis NRW DOM1"
+WCS_URL = "https://www.wcs.nrw.de/geobasis/wcs_nw_dom"
+COVERAGE_ID = "nw_dom"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+CRS = "EPSG:25832"

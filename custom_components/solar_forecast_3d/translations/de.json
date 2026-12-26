@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "PV-Fläche einrichten",
+        "description": "Experimentelle Integration für NRW. Bitte Koordinaten auf die Modulmitte setzen, nicht auf den Hauseingang. Die Koordinaten werden an die öffentlichen Dienste von Geobasis NRW und Open-Meteo übermittelt. Ohne Höhenangabe wird die Rasterhöhe plus 0,3 m genutzt.",
+        "data": {
+          "name": "Name der PV-Fläche",
+          "latitude": "Breitengrad",
+          "longitude": "Längengrad",
+          "wp": "Installierte DC-Spitzenleistung (Wp)",
+          "tilt": "Neigung (Grad)",
+          "azimuth": "Ausrichtung (0=N, 90=O, 180=S, 270=W)",
+          "radius_m": "Umgebungsradius (m)",
+          "exclusion_m": "Nahbereich um Modulmitte ausschließen (m)",
+          "panel_elevation_m": "Optional: absolute Modulhöhe (m, Höhenbezug des DOM)",
+          "ac_limit_w": "Optional: Wechselrichterlimit für diese Fläche (W)"
+        }
+      }
+    },
+    "error": {"invalid_site": "Ungültige PV-Fläche oder Standort außerhalb des NRW-Datenbereichs."}
+  }
+}
