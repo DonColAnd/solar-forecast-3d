@@ -18,6 +18,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
         SolarSensor(coordinator, entry, "loss_today", "Shading loss today", "energy"),
         SolarSensor(coordinator, entry, "power_now", "Forecast power current hour", "power"),
     ])
+    if coordinator.learning.enabled:
+        async_add_entities([
+            LearnedSensor(coordinator,entry,"today","Learned forecast today"),
+            LearnedSensor(coordinator,entry,"tomorrow","Learned forecast tomorrow"),
+            LearningStatus(coordinator,entry)
+        ])
 
 
 class SolarSensor(CoordinatorEntity, SensorEntity):
@@ -52,3 +58,48 @@ class SolarSensor(CoordinatorEntity, SensorEntity):
         selected = data.loc[indices.date == day, col]
         # Forecast periods are full hours. Never present an empty selection as zero.
         return round(float(selected.sum()) / 1000, 3) if len(selected) else None
+
+
+class LearnedSensor(SolarSensor):
+    """Optional separate correction; the standard HA Energy forecast is raw."""
+    def __init__(self,coordinator,entry,key,name):
+        super().__init__(coordinator,entry,key,name,"energy")
+        self._attr_unique_id=f"{entry.entry_id}_learned_{key}"
+    @property
+    def native_value(self):
+        frame=self.coordinator.learning.frame
+        if frame is None or frame.empty:
+            return None
+        now=datetime.now(timezone.utc)
+        day=dt_util.as_local(now).date()+timedelta(days=self._key=="tomorrow")
+        selected=frame.loc[frame.index.tz_convert(dt_util.DEFAULT_TIME_ZONE).date==day,"learned_wh"]
+        return round(float(selected.sum())/1000.,3) if len(selected) else None
+
+    @property
+    def extra_state_attributes(self):
+        return {"physical_forecast_unchanged":True,
+                "correction_scope":"future_hours_only",
+                "weather_evidence":self.coordinator.learning.status()["weather_evidence"]}
+
+
+class LearningStatus(CoordinatorEntity,SensorEntity):
+    _attr_has_entity_name=True
+    _attr_name="Production learning status"
+    _attr_icon="mdi:chart-timeline-variant"
+
+    def __init__(self,coordinator,entry):
+        super().__init__(coordinator)
+        self._attr_unique_id=f"{entry.entry_id}_learning_status"
+        self._attr_device_info={"identifiers":{(DOMAIN,entry.entry_id)},
+                               "name":entry.title,"manufacturer":"Solar Forecast 3D"}
+
+    @property
+    def native_value(self):
+        status=self.coordinator.learning.status()
+        if status["error"]:return None
+        if status["suspected_future_hours"]:return "suspected_directional_deficit"
+        return "observing"
+
+    @property
+    def extra_state_attributes(self):
+        return self.coordinator.learning.status()

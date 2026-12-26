@@ -53,6 +53,10 @@ The card uses a top-down metre-scale plan derived from 3D roof geometry, not a p
 
 Open `demo/module-studio.html` through a local static web server for an interactive synthetic preview. Layout and forecast data stay in HA; preview data are not an actual site.
 
+## Optional production learning (experimental candidate)
+
+See [production learning and measurement quality](docs/production-learning.md). Uses an explicitly selected independent AC energy counter; learns recurrent direction-dependent residuals only from previously issued forecasts and measured production, without replacing the existing physical forecast or controlling equipment.
+
 ## Limitations and next steps
 
 - NRW-only first provider. LoD2 is building geometry, not panel detection or surveying; tree/building changes and source acquisition dates can vary. The editor uses roof polygons, not automatic detection of installed PV modules.

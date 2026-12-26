@@ -153,3 +153,62 @@ async def test_aerial_admin_ws_cache_and_no_layout_change(hass,enable_custom_int
         assert fetch.call_count==1 and not entry.options.get('module_layout')
         await client.send_json_auto_id({**command,'entry_id':'missing'});ans=await client.receive_json();assert not ans['success'];assert fetch.call_count==1
     assert await hass.config_entries.async_unload(entry.entry_id);await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_production_learning_options_pick_source_and_raw_forecast_unchanged(hass,enable_custom_integrations,fake_services,hass_ws_client,hass_read_only_access_token):
+    old={k:v for k,v in ARRAY.items() if k not in ("location","confirm_panel_center")}
+    entry=MockConfigEntry(domain=DOMAIN,title="Learning array",data={**old,**GENERIC})
+    entry.add_to_hass(hass)
+    hass.states.async_set("sensor.generic_ac_energy",12.5,
+                          {"device_class":"energy","state_class":"total_increasing","unit_of_measurement":"kWh"})
+    hass.states.async_set("sensor.test_solar_irradiance",400,{"unit_of_measurement":"W/m²"})
+    hass.states.async_set("binary_sensor.test_curtailment","off")
+    hass.states.async_set("sensor.bad_source",400,{"unit_of_measurement":"W"})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c=hass.data[DOMAIN][entry.entry_id]
+    assert not c.learning.enabled
+    flow=await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["step_id"]=="init"
+    bad=await hass.config_entries.options.async_configure(flow["flow_id"],{"enabled":True,"energy_entity":"sensor.bad_source"})
+    assert bad["errors"]=={"energy_entity":"invalid_energy"}
+    good=await hass.config_entries.options.async_configure(flow["flow_id"],
+            {"enabled":True,"energy_entity":"sensor.generic_ac_energy",
+             "irradiance_entity":"sensor.test_solar_irradiance","exclusion_entity":"binary_sensor.test_curtailment"})
+    assert good["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    c=hass.data[DOMAIN][entry.entry_id]
+    assert c.learning.enabled and c.learning.loaded and c.learning.unsub
+    assert c.learning.archive.samples[-1].counter_wh==12500
+    assert c.learning.archive.samples[-1].ghi==400
+    assert not c.learning.archive.samples[-1].excluded
+    assert c.data.wh.equals(c.learning.frame.learned_wh)
+    assert c.learning.status()["weather_evidence"]=="local_ghi"
+    provider=await async_get_solar_forecast(hass,entry.entry_id)
+    assert provider["wh_hours"]=={ts.isoformat():round(float(row.wh)) for ts,row in c.data.iterrows()}
+    sensor_ids=[s.entity_id for s in hass.states.async_all("sensor") if s.entity_id.startswith("sensor.learning_array_")]
+    assert len(sensor_ids)==8 and len(set(sensor_ids))==8
+    client=await hass_ws_client();readonly=await hass_ws_client(access_token=hass_read_only_access_token)
+    cmd={"type":"solar_forecast_3d/learning","entry_id":entry.entry_id}
+    await readonly.send_json_auto_id(cmd);assert not (await readonly.receive_json())["success"]
+    await client.send_json_auto_id(cmd);res=await client.receive_json()
+    assert res["success"] and res["result"]["status"]["enabled"]
+    assert res["result"]["forecast"] and all(r["wh"]==r["corrected_wh"] for r in res["result"]["forecast"])
+    previous_pending=c.learning.archive.pending.copy()
+    # Persist across reload (same geometry/source), without retrofilling.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert c.learning.unsub is None
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c=hass.data[DOMAIN][entry.entry_id]
+    assert c.learning.loaded and all(c.learning.archive.pending.get(k)==v for k,v in previous_pending.items())
+    # Changing the data source / options resets the residual identity.
+    options=await hass.config_entries.options.async_init(entry.entry_id)
+    disabled=await hass.config_entries.options.async_configure(options["flow_id"],{"enabled":False})
+    assert disabled["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    c=hass.data[DOMAIN][entry.entry_id]
+    assert not c.learning.enabled and not c.learning.unsub and "production_learning" not in entry.options
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

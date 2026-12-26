@@ -62,5 +62,24 @@
       "confirm_required": "Confirm that the pin marks the PV module centre.",
       "layout_anchor_changed": "Remove the existing module layout in Module Studio before moving its map anchor."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Learn from measured PV production",
+        "description": "Optional forward-only learning. Select an existing independent cumulative AC production meter for this inverter (not grid/battery/load or a forecast). Optional unshaded horizontal irradiance sensor improves evidence; optional exclusion sensor must be on during curtailment/outages. Raw forecast and HA Energy provider stay unchanged. No historical backfill.",
+        "data": {
+          "enabled": "Enable local learning",
+          "energy_entity": "Actual AC production energy counter (Wh/kWh)",
+          "irradiance_entity": "Optional horizontal global irradiance (W/m²)",
+          "exclusion_entity": "Optional exclusion (on = exclude interval)"
+        }
+      }
+    },
+    "error": {
+      "invalid_energy": "Choose an existing energy sensor with total/total_increasing state class and Wh/kWh.",
+      "duplicate_energy": "This counter is already assigned to another Solar Forecast 3D system.",
+      "invalid_source": "Invalid or missing sensor."
+    }
   }
 }

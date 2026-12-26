@@ -62,5 +62,24 @@
       "confirm_required": "Bestätige, dass der Pin die Modulmitte markiert.",
       "layout_anchor_changed": "Entferne zuerst das Modul-Layout im Module Studio, bevor du den Kartenanker verschiebst."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Aus gemessener PV-Produktion lernen",
+        "description": "Optionales Lernen ab jetzt. Wähle einen bestehenden unabhängigen AC-Ertragszähler dieses Wechselrichters (nicht Netz, Batterie, Last oder eine Prognose). Ein unverschatteter horizontaler Einstrahlungssensor verbessert die Evidenz; ein optionaler Ausschlusssensor muss bei Abregelung/Störung aktiv sein. Physikalische Prognose und HA-Energieanbieter bleiben unverändert. Kein rückwirkendes Lernen.",
+        "data": {
+          "enabled": "Lokales Lernen aktivieren",
+          "energy_entity": "Tatsächlicher AC-Ertragszähler (Wh/kWh)",
+          "irradiance_entity": "Optionale horizontale Globalstrahlung (W/m²)",
+          "exclusion_entity": "Optionaler Ausschluss (ein = Intervall ignorieren)"
+        }
+      }
+    },
+    "error": {
+      "invalid_energy": "Bestehenden Energiezähler mit total/total_increasing und Wh/kWh auswählen.",
+      "duplicate_energy": "Dieser Zähler ist bereits einer anderen Solar-Forecast-3D-Anlage zugeordnet.",
+      "invalid_source": "Ungültiger oder fehlender Sensor."
+    }
   }
 }

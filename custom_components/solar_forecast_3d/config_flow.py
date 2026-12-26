@@ -11,10 +11,15 @@ from .geo import Site, coverage_url, GeoDataError
 from .forecast import Array
 from .address import Address, AddressError, search_address
 from .layout import Layout
+from .learning_ha import OPT_KEY, source_eligible
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1  # saved lat/lon and array fields remain backwards compatible
+
+    @staticmethod
+    def async_get_options_flow(config_entry):
+        return ProductionLearningOptionsFlow()
 
     def __init__(self):
         self._previous = {}
@@ -143,3 +148,40 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # No full address is stored: label is only a transient result for the step.
         return self.async_show_form(step_id="array", data_schema=vol.Schema(fields), errors=errors,
                                     description_placeholders={"reference": self._candidate_label or "—"}, last_step=True)
+
+
+class ProductionLearningOptionsFlow(config_entries.OptionsFlowWithReload):
+    """Explicit opt-in and separate production counter selection per entry."""
+    async def async_step_init(self, user_input=None):
+        options=dict(self.config_entry.options)
+        old=options.get(OPT_KEY,{})
+        errors={}
+        defaults=old
+        if user_input is not None:
+            defaults=user_input
+            if not user_input["enabled"]:
+                options.pop(OPT_KEY,None)
+                return self.async_create_entry(title="",data=options)
+            energy=user_input.get("energy_entity")
+            if not source_eligible(self.hass,energy,"energy"):
+                errors["energy_entity"]="invalid_energy"
+            elif any(e.entry_id != self.config_entry.entry_id and
+                     e.options.get(OPT_KEY,{}).get("energy_entity")==energy
+                     for e in self.hass.config_entries.async_entries(DOMAIN)):
+                errors["energy_entity"]="duplicate_energy"
+            for field,kind in (("irradiance_entity","irradiance"),("exclusion_entity","excluded")):
+                if user_input.get(field) and not source_eligible(self.hass,user_input[field],kind):
+                    errors[field]="invalid_source"
+            if not errors:
+                options[OPT_KEY]={k:user_input[k] for k in ("energy_entity","irradiance_entity","exclusion_entity") if user_input.get(k)}
+                return self.async_create_entry(title="",data=options)
+        fields={
+            vol.Required("enabled",default=bool(defaults.get("enabled",defaults.get("energy_entity")))):selector.BooleanSelector()
+        }
+        for field,config in (
+                ("energy_entity",{"domain":"sensor","device_class":"energy","unit_of_measurement":["Wh","kWh"]}),
+                ("irradiance_entity",{"domain":"sensor","unit_of_measurement":["W/m²","W/m2"]}),
+                ("exclusion_entity",{"domain":"binary_sensor"})):
+            marker=vol.Optional(field,description={"suggested_value":defaults[field]}) if defaults.get(field) else vol.Optional(field)
+            fields[marker]=selector.EntitySelector(selector.EntitySelectorConfig(filter=[config]))
+        return self.async_show_form(step_id="init",data_schema=vol.Schema(fields),errors=errors,last_step=True)

@@ -11,6 +11,7 @@ from .geo import Horizon, Site, build_horizon
 from .forecast import Array, compute_forecast, download_weather
 from .layout import Layout, geometry_horizons
 from .module_forecast import compute_layout_forecast
+from .learning_ha import ProductionLearning
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ class SolarCoordinator(DataUpdateCoordinator):
         self.array = Array(config["wp"], config["tilt"], config["azimuth"],
                            config.get("ac_limit_w"))
         self.layout = Layout.from_dict(entry.options["module_layout"]) if entry.options.get("module_layout") else None
+        self.learning = ProductionLearning(hass, entry, self.site, self.array, self.layout)
         self.module_forecast = None
         self.module_horizons = None
         self.roof_cache = None
@@ -52,6 +54,7 @@ class SolarCoordinator(DataUpdateCoordinator):
                         await self.module_store.async_save({"identity": identity, "horizons": {k:[asdict(h) for h in hs] for k,hs in self.module_horizons.items()}})
                 weather = await self.hass.async_add_executor_job(download_weather, self.site)
                 self.module_forecast = await self.hass.async_add_executor_job(compute_layout_forecast, self.site, self.layout, self.module_horizons, weather, self.array.ac_limit_w)
+                await self.learning.async_prepare(self.module_forecast.aggregate, weather)
                 return self.module_forecast.aggregate
             if self.horizon is None:
                 saved = await self.store.async_load()
@@ -65,8 +68,10 @@ class SolarCoordinator(DataUpdateCoordinator):
                     await self.store.async_save({"site": asdict(self.site),
                                                  "horizon": asdict(self.horizon)})
             weather = await self.hass.async_add_executor_job(download_weather, self.site)
-            return await self.hass.async_add_executor_job(
+            physical = await self.hass.async_add_executor_job(
                 compute_forecast, self.site, self.array, self.horizon, weather)
+            await self.learning.async_prepare(physical, weather)
+            return physical
         except Exception as exc:
             # Do not publish an unshaded fallback as if it were the real forecast.
             raise UpdateFailed(f"Solar forecast unavailable ({type(exc).__name__})") from exc

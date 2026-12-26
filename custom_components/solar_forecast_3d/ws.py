@@ -113,5 +113,15 @@ def clear_layout(hass,connection,msg):
     except ValueError as exc:connection.send_error(msg["id"],"invalid_entry",str(exc))
 
 
+@websocket_api.websocket_command({"type":"solar_forecast_3d/learning",vol.Required("entry_id"):str})
+@websocket_api.require_admin
+def learning(hass,connection,msg):
+    try:
+        _,c=_get(hass,msg["entry_id"])
+        if c is None:raise ValueError("Integration not loaded")
+        connection.send_result(msg["id"],{"status":c.learning.status(),"forecast":c.learning.rows if c.last_update_success else [],"history":c.learning.recent_history()})
+    except ValueError as exc:connection.send_error(msg["id"],"invalid_entry",str(exc))
+
+
 def register(hass):
-    for fn in (entries,site,roofs,aerial,forecast,save_layout,clear_layout):websocket_api.async_register_command(hass,fn)
+    for fn in (entries,site,roofs,aerial,forecast,save_layout,clear_layout,learning):websocket_api.async_register_command(hass,fn)
