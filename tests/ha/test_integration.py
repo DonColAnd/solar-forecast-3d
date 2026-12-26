@@ -137,3 +137,19 @@ async def test_module_studio_admin_ws_save_and_forecast(hass,enable_custom_integ
         f=await async_get_solar_forecast(hass,entry.entry_id);assert f and len(f['wh_hours'])==48
     ans=await ws('clear_layout',entry_id=entry.entry_id,confirmed=True);assert ans['success'];await hass.async_block_till_done();assert 'module_layout' not in entry.options
     assert await hass.config_entries.async_unload(entry.entry_id);await hass.async_block_till_done()
+
+@pytest.mark.asyncio
+async def test_aerial_admin_ws_cache_and_no_layout_change(hass,enable_custom_integrations,fake_services,hass_ws_client,hass_read_only_access_token):
+    old_data={k:v for k,v in ARRAY.items() if k not in ('location','confirm_panel_center')}
+    entry=MockConfigEntry(domain=DOMAIN,title='Aerial test',data={**old_data,**GENERIC});entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id);await hass.async_block_till_done()
+    client=await hass_ws_client();readonly=await hass_ws_client(access_token=hass_read_only_access_token)
+    command={'type':'solar_forecast_3d/aerial','entry_id':entry.entry_id}
+    mocked={'data_url':'data:image/jpeg;base64,/9j/2Q==','half_extent_m':80,'attribution':'Geobasis NRW'}
+    with patch('custom_components.solar_forecast_3d.ws.fetch_orthophoto',return_value=mocked) as fetch:
+        await readonly.send_json_auto_id(command);ans=await readonly.receive_json();assert not ans['success'];fetch.assert_not_called()
+        for _ in range(2):
+            await client.send_json_auto_id(command);ans=await client.receive_json();assert ans['success'] and ans['result']==mocked
+        assert fetch.call_count==1 and not entry.options.get('module_layout')
+        await client.send_json_auto_id({**command,'entry_id':'missing'});ans=await client.receive_json();assert not ans['success'];assert fetch.call_count==1
+    assert await hass.config_entries.async_unload(entry.entry_id);await hass.async_block_till_done()

@@ -14,6 +14,7 @@ from .const import DOMAIN
 from .layout import Layout,validate_extent
 from .geo import projected_site,GeoDataError
 from .roofs import fetch_roofs
+from .aerial import fetch_orthophoto
 
 
 def _get(hass,entry_id):
@@ -60,6 +61,21 @@ async def roofs(hass,connection,msg):
         connection.send_result(msg["id"],[r.as_json() for r in coordinator.roof_cache])
     except (ValueError,GeoDataError) as exc:connection.send_error(msg["id"],"roof_data_unavailable",str(exc))
 
+@websocket_api.websocket_command({"type":"solar_forecast_3d/aerial",vol.Required("entry_id"):str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def aerial(hass,connection,msg):
+    try:
+        _,c=_get(hass,msg["entry_id"])
+        if c is None:raise ValueError("Integration not loaded")
+        if c.aerial_cache is None:
+            if c.aerial_loading:raise ValueError("Luftbild wird bereits geladen")
+            c.aerial_loading=True
+            try:c.aerial_cache=await hass.async_add_executor_job(fetch_orthophoto,c.site)
+            finally:c.aerial_loading=False
+        connection.send_result(msg["id"],c.aerial_cache)
+    except (ValueError,GeoDataError) as exc:connection.send_error(msg["id"],"aerial_unavailable",str(exc))
+
 @websocket_api.websocket_command({"type":"solar_forecast_3d/forecast",vol.Required("entry_id"):str})
 @websocket_api.require_admin
 def forecast(hass,connection,msg):
@@ -98,4 +114,4 @@ def clear_layout(hass,connection,msg):
 
 
 def register(hass):
-    for fn in (entries,site,roofs,forecast,save_layout,clear_layout):websocket_api.async_register_command(hass,fn)
+    for fn in (entries,site,roofs,aerial,forecast,save_layout,clear_layout):websocket_api.async_register_command(hass,fn)

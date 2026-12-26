@@ -2,7 +2,7 @@
 
 Experimental Home Assistant integration for **site-specific solar production forecasting with actual local surface heights**. Started for NRW, Germany.
 
-## Alpha 4 status
+## Alpha 5 status
 
 - Download real, geographically bounded Geobasis NRW DOM1 data (1 m GeoTIFF) via WCS 2.0.1.
 - Derive a true-north 360-degree horizon at the centre of each PV array from nearby buildings, vegetation and terrain.
@@ -11,7 +11,7 @@ Experimental Home Assistant integration for **site-specific solar production for
 - Expose today/tomorrow production, estimated shading losses, and current-hour forecast power. Experimental native Energy forecast provider.
 - One Home Assistant entry per inverter/system with independent roof orientations, strings, MPPT inputs and a shared optional AC limit.
 
-**Status:** Alpha 4 replaces the GDAL/Rasterio runtime with GeoTIFF and PROJ libraries that have HAOS-compatible wheels. Alpha 3 adds LoD2 roof detection and Module Studio, including per-module shading and electrical topology estimates. Alpha 2 introduced optional address search and a map pin. The core pipeline has been verified with public NRW data; HA Core 2026.10.4 tests use isolated instances and mocked external services. Production installation and prediction accuracy have not been verified.
+**Status:** Alpha 5 adds automatically fetched NRW orthophotos aligned with the projected roof/module editor and a rotatable geometric 3D roof preview. Alpha 4 replaces the GDAL/Rasterio runtime with GeoTIFF and PROJ libraries that have HAOS-compatible wheels. Alpha 3 adds LoD2 roof detection and Module Studio, including per-module shading and electrical topology estimates. Alpha 2 introduced optional address search and a map pin. The core pipeline has been verified with public NRW data; HA Core 2026.10.4 tests use isolated instances and mocked external services. Production installation and prediction accuracy have not been verified.
 
 ## Run the standalone prototype
 
@@ -33,7 +33,9 @@ The example is a generic Neuss reference point, **not an identified private inst
 
 Copy `custom_components/solar_forecast_3d` into HA's `custom_components` folder, restart and add **Solar Forecast 3D** under Devices & services. Choose the HA location/map or enter municipality, exact official street, numeric house number and optional suffix. Explicitly approve the one-time address lookup, select a matching building reference if needed, **move the pin to the actual PV module centre** and confirm it. Specify installed DC Wp, tilt, direction, radius and optionally panel elevation in the DSM's vertical datum and AC limit. Multiple separately oriented arrays can be configured, and the Reconfigure action can correct the location or array values later. The flow, sensors, reload and Energy provider are exercised in HA Core tests, but the live frontend and production host still require validation. On supported HA versions, add the integration's forecast to solar production in the Energy dashboard. Experimental public repository. Install via Settings → Marketplace → Add from link: https://github.com/DonColAnd/solar-forecast-3d (select the current Alpha pre-release). Not yet listed in the default Marketplace catalog.
 
-## Module Studio (Alpha 3)
+## Module Studio (Alpha 5)
+
+The selected, previously confirmed installation location automatically loads a 160 × 160 m true orthophoto from the official [Geobasis NRW WMS DOP](https://www.wms.nrw.de/geobasis/wms_nw_dop?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities) (`nw_dop_rgb`, EPSG:25832, 10 cm/pixel). Source: Geobasis NRW, [Datenlizenz Deutschland – Zero 2.0](https://www.govdata.de/dl-de/zero-2-0). No image upload, Google API key or browser-side coordinate transmission is required. Only the HA server requests the confirmed site's bounded projected extent; the JPEG is cached in memory per loaded entry. A photo failure does not block roof editing or forecasting. Orthophotos and LoD2 models can have different update dates; roof suggestions and module locations always require visual confirmation. 3D mode uses the actual LoD2 roof vertices and configured module inclinations/heights; it is a geometric preview, not a textured city model or a second shading simulation.
 
 After installing/restarting HA, add the dashboard card **Solar Forecast 3D: Module Studio** or use:
 

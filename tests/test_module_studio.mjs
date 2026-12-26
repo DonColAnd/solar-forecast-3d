@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+globalThis.HTMLElement=class{};globalThis.customElements={get:()=>false,define:()=>{}};globalThis.window={};
+const src=await readFile(new URL('../custom_components/solar_forecast_3d/module-studio.js',import.meta.url));
+const {aerialPlacement,mergeRoofFaces,suggestedRoof,moduleVertices3d,roofPreview,gridModules}=await import('data:text/javascript;base64,'+src.toString('base64'));
+const photo={data_url:'data:image/jpeg;base64,/9j/2Q==',half_extent_m:80};assert.deepEqual(aerialPlacement(photo),{x:-80,y:-80,width:160,height:160});assert.equal(aerialPlacement({...photo,data_url:'javascript:alert(1)'}),null);assert.equal(aerialPlacement({...photo,half_extent_m:900}),null);
+const base={slope:0,azimuth:null,z0:20,dzdx:0,dzdy:0};const left={...base,id:'a',points:[[-3,-3,20],[3,-3,20],[3,3,20]]};const right={...base,id:'b',points:[[-3,-3,20],[3,3,20],[-3,3,20]]};const joined=mergeRoofFaces([left,right]);assert.equal(joined.length,1);assert.equal(joined[0].points.length,4);assert.equal(suggestedRoof(joined).id,joined[0].id);assert.deepEqual(left.points,[[-3,-3,20],[3,-3,20],[3,3,20]]);
+const separate={...base,id:'c',points:[[4,4,20],[5,4,20],[5,5,20]]};assert.equal(mergeRoofFaces([...joined,separate]).length,2);
+const angled={...right,id:'d',z0:21,dzdx:.3,points:[[-3,-3,20.1],[3,3,21.9],[-3,3,20.1]]};assert.equal(mergeRoofFaces([left,angled]).length,2);
+const concaveA={...base,id:'x',points:[[0,0,20],[4,0,20],[4,2,20],[0,2,20]]};const concaveB={...base,id:'y',points:[[0,2,20],[2,2,20],[2,4,20],[0,4,20]]};assert.equal(mergeRoofFaces([concaveA,concaveB]).length,2);
+const m={id:'M1',x:0,y:0,z:20.25,azimuth:180,tilt:30,width:1,height:2,wp:445,mppt:1,string:'1',mode:'series'};const points=moduleVertices3d(m,2);assert.equal(points.length,4);assert(Math.abs(points[0][2]-20.75)<1e-10);assert(Math.abs(points[3][2]-19.75)<1e-10);
+assert.equal(gridModules([0,0],m,2,2,.05,2,joined[0]).length,4);
+const p=roofPreview(joined,[m],2,10,()=> '#425a89');const turned=roofPreview(joined,[m],2,10,()=> '#425a89',125);assert.equal(p.faces.length,2);assert(p.faces.some(x=>x.id==='M1'));assert.notDeepEqual(p.faces,turned.faces);
+console.log('PASS orthophoto alignment, conservative roof merge, layout placement and 3D module projection');

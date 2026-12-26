@@ -29,6 +29,8 @@ class SolarCoordinator(DataUpdateCoordinator):
         self.module_horizons = None
         self.roof_cache = None
         self.roof_loading = False
+        self.aerial_cache = None
+        self.aerial_loading = False
         self.module_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.module_horizons")
         self.horizon = None
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.horizon")
