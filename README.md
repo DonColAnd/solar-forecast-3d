@@ -203,3 +203,25 @@ limiting-ray points, not identified trees or exact object silhouettes.
 Click a shaded module to see the estimated obstacle distance/height angle
 when evidence exists. The physical generation forecast and installation
 configuration are not changed.
+
+
+### Vegetation in Live Shadow (Alpha 12)
+
+The Trees toggle displays locally confirmed canopy obstacles and approximate
+3D canopy envelopes from the existing NRW vegetation scan. The read-only
+scan loads asynchronously and is cached by the integration; it does not block
+the dashboard. Candidate crowns are translucent and dashed, derived from
+height and infrared/red evidence; built-area conflicts and missing ground
+heights are omitted. Contiguous regions may represent multiple trees, so no
+individual tree count or measured trunk position is claimed. Confirmed
+deciduous crowns use their configured leaf season for presentation. Candidate
+envelopes represent summer data, including in the winter view. No new
+obstructions are saved, and no simulated shading or energy result is changed.
+
+By default the scan starts only when the Trees button is pressed. Set
+`vegetation: true` on a card to opt in to automatic loading (the existing
+NRW geodata service receives the site bounding box). Toggle the overlay off
+at any time. DSM-height markers
+remain distinct from vegetation candidates. The shapes are indicative;
+only the existing forecast horizon and confirmed obstacles determine module
+shading. Zoom out to inspect the surrounding terrain.

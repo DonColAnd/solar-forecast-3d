@@ -22,14 +22,17 @@ const balconyModules=Array.from({length:4},(_,i)=>({id:'B'+(i+1),x:-3.6+i*1.72,y
 const balconyScene={...scene,layout:{modules:balconyModules,obstacles:[]}};
 const balconyFrames=frames.map((f,i)=>({...f,modules:Object.fromEntries(balconyModules.map((m,j)=>[m.id,{samples:f.daylight?btoa(String.fromCharCode(...Array(27).fill(j%2?60:95))):null,shade:f.daylight?(j%2?40:5):null,front:f.daylight&&(j%2===1||f.azimuth>190),coverage:1,limiter:f.daylight&&j%2?{point:[-7,-11,6],distance_m:6.5,horizon_deg:35,ray_azimuth:185,sample:13}:null}]))}));
 for(const f of frames)if(f.daylight)for(const [id,a] of Object.entries(f.modules))if(a.front&&a.shade>10)a.limiter={point:[-8+(id.charCodeAt(1)%3),-13,12],distance_m:16,horizon_deg:35,ray_azimuth:180,sample:13};
+const vegetation={ground_available:true,candidates:[{id:'V01',x:7,y:8,ground_elevation_m:0,height_p90_m:10,equivalent_radius_m:2.6,bounds:[4,5,10,11],region_kind:'possible_single_crown',leaf_type_hint:'deciduous_possible'},{id:'V02',x:13,y:-7,ground_elevation_m:0,height_p90_m:8,equivalent_radius_m:2.3,bounds:[10.7,-9.3,15.3,-4.7],region_kind:'possible_single_crown',leaf_type_hint:'evergreen_possible'},{id:'V03',x:-9,y:8,ground_elevation_m:0,height_p90_m:11,equivalent_radius_m:3.3,bounds:[-13,5,-5,11],region_kind:'canopy_region',leaf_type_hint:'unknown'}]};
 const card=document.querySelector('solar-forecast-3d-live-shadow');const calls=[];
-card.setConfig({title:'Live Shadow · Dachanlage'});
-card.hass={callWS:async q=>{calls.push(q.type);if(q.type.endsWith('/shadow_sites'))return [{entry_id:'demo',name:'PV Dach',origin:scene.origin,bearing:0,module_count:20},{entry_id:'bkw',name:'PV Balkon',origin:scene.origin,bearing:0,module_count:4}];const isB=q.entry_id==='bkw',fr=isB?balconyFrames:frames;if(q.type.endsWith('/shadow_scene'))return isB?balconyScene:scene;if(q.type.endsWith('/shadow_day'))return {date:'2026-12-27',frames:fr};if(q.type.endsWith('/shadow_now'))return fr[108];throw Error(q.type);}};
+card.setConfig({title:'Live Shadow · Dachanlage',vegetation:true});
+card.hass={callWS:async q=>{calls.push(q.type);if(q.type.endsWith('/shadow_sites'))return [{entry_id:'demo',name:'PV Dach',origin:scene.origin,bearing:0,module_count:20},{entry_id:'bkw',name:'PV Balkon',origin:scene.origin,bearing:0,module_count:4}];const isB=q.entry_id==='bkw',fr=isB?balconyFrames:frames;if(q.type.endsWith('/shadow_scene'))return isB?balconyScene:scene;if(q.type.endsWith('/shadow_day'))return {date:'2026-12-27',frames:fr};if(q.type.endsWith('/shadow_now'))return fr[108];if(q.type.endsWith('/vegetation'))return vegetation;throw Error(q.type);}};
 const wait=()=>new Promise(r=>setTimeout(r,40));await wait();await wait();
 if(new URLSearchParams(location.search).has('test')){
  const r=card.shadowRoot;
  if(card.sceneData.layout.modules.length!==24||card.sceneData.faces.length!==faces.length||r.querySelectorAll('.arrayrow').length!==2)throw Error('Combined scene or deduplication failed');
  if(!card.follow||!r.querySelector('.scene')||!r.querySelector('.badge').textContent.includes('LIVE'))throw Error('Live default missing');
+ if(!r.querySelector('[data-tree=candidate]')||!r.querySelector('[data-tree=confirmed]'))throw Error('Tree loading failed');
+ r.getElementById('trees').click();if(r.querySelector('[data-tree]'))throw Error('Tree toggle failed');r.getElementById('trees').click();if(!r.querySelector('[data-tree=candidate]'))throw Error('Tree toggle restore failed');
  let before=r.querySelector('.scene').innerHTML;
  r.getElementById('right').click();if(r.querySelector('.scene').innerHTML===before)throw Error('Rotation failed');
  let time=r.getElementById('time');time.value=0;time.dispatchEvent(new Event('input'));time.dispatchEvent(new Event('change'));
@@ -41,7 +44,7 @@ if(new URLSearchParams(location.search).has('test')){
  if(!card.selected||!r.querySelector('.detail'))throw Error('Module inspection failed');
  r.getElementById('top').click();if(!card.top)throw Error('Top view failed');r.getElementById('heatmap').click();if(card.heatmap)throw Error('Heatmap switch failed');r.getElementById('markers').click();if(card.markers)throw Error('Marker switch failed');
  r.getElementById('live').click();await wait();if(!card.follow||!r.querySelector('.badge').textContent.includes('LIVE'))throw Error('Return to live failed');
- if(calls.some(t=>!['solar_forecast_3d/shadow_sites','solar_forecast_3d/shadow_scene','solar_forecast_3d/shadow_day','solar_forecast_3d/shadow_now'].includes(t)))throw Error('Unexpected non-read call');
+ if(calls.some(t=>!['solar_forecast_3d/shadow_sites','solar_forecast_3d/shadow_scene','solar_forecast_3d/shadow_day','solar_forecast_3d/shadow_now','solar_forecast_3d/vegetation'].includes(t)))throw Error('Unexpected non-read call');
  document.body.dataset.test='pass';
 }
 </script></body></html>

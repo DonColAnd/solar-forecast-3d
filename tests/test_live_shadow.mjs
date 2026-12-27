@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 globalThis.HTMLElement=class{};globalThis.customElements={get:()=>false,define:()=>{}};globalThis.window={};
-const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame,combineScenes,combineFrame,combineDays,nearbySites,shadeStats}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
+const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame,combineScenes,combineFrame,combineDays,nearbySites,shadeStats,vegetationTrees}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
 assert(Math.abs(sunVector(180,45)[1]+Math.SQRT1_2)<1e-10);
 const m={id:'M1',x:0,y:0,z:10,azimuth:180,tilt:30,width:1,height:2};
 const data=Buffer.from([...Array(18).fill(100),...Array(9).fill(0)]).toString('base64');
@@ -28,3 +28,16 @@ assert.equal(combineDays([{id:'a',day:{frames:[frame1]}},{id:'b',day:{frames:[]}
 assert.equal(nearbySites([{entry_id:'a',origin:[0,0]},{entry_id:'b',origin:[2,3]},{entry_id:'c',origin:[100,100]}],'a').length,2);
 assert.match(makeScene(combined,joined,35,1,'a|M1',{top:true,markers:true}),/DOM-Höhenpunkt/);
 console.log('PASS combined same-site geometry, duplicate module IDs, transformed marker, rear-facing denominator and separate location rejection');
+
+const vg={id:'V01',x:8,y:-9,ground_elevation_m:0,height_p90_m:12,equivalent_radius_m:3,bounds:[5,-12,11,-6],leaf_type_hint:'deciduous_possible',region_kind:'possible_single_crown'};
+const scan={candidates:[vg,{...vg,id:'V02',x:-9,ground_elevation_m:null},{...vg,id:'V03',x:-11,evidence:'height_spectral_with_land_cover_conflict'},{...vg,id:'V04',x:-13,region_kind:'canopy_region'}]};
+const vt=vegetationTrees(scan,[],[2,3]);assert.equal(vt.length,2);assert.equal(vt[0].x,10);assert.equal(vt[0].y,-6);assert.equal(vt[0].top_z,12);
+assert.equal(vegetationTrees({candidates:[vg]},[{kind:'deciduous',x:8,y:-9,radius:3}]).length,0);
+const treeScene={...scene,vegetation:vt,timezone:'Europe/Berlin',layout:{...scene.layout,obstacles:[{kind:'deciduous',x:5,y:-7,radius:2,base_z:3,top_z:10,leaf_start_month:5,leaf_end_month:10}]}};
+const winter={...f,time:'2026-12-27T11:00Z'},summer={...f,time:'2026-07-27T11:00Z'};
+const winterHTML=makeScene(treeScene,winter),summerHTML=makeScene(treeScene,summer);
+assert.match(winterHTML,/data-tree="candidate"/);assert.match(winterHTML,/data-tree="confirmed"/);assert.match(winterHTML,/Laubfrei laut Einstellung/);assert.doesNotMatch(summerHTML,/Laubfrei laut Einstellung/);
+assert.match(winterHTML,/Sommerdaten; Form geschätzt/);assert.doesNotMatch(makeScene(treeScene,winter,35,1,'',{trees:false}),/data-tree=/);
+assert.equal((winterHTML.match(/data-module=/g)||[]).length,1);assert.equal(shadeStats(treeScene.layout.modules,winter).mean,33.33);
+assert.match(makeScene(treeScene,{...winter,daylight:false}),/data-tree="candidate"/);
+console.log('PASS vegetation evidence, coordinates, deduplication, seasons, night, visibility and unchanged module statistics');

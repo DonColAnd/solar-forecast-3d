@@ -110,13 +110,58 @@ function obstacleFaces(o){
  for(let i=0;i<16;i++)out.push({kind:'obstacle',points:[lo[i],lo[(i+1)%16],hi[(i+1)%16],hi[i]],canopy:o.kind!=='solid'});
  return out;
 }
+// Only render observed vegetation regions with actual ground/height evidence.
+// A connected crown region may be a stand, not an individual tree.
+export function vegetationTrees(scan,confirmed=[],offset=[0,0]){
+ const candidates=Array.isArray(scan?.candidates)?scan.candidates:[],trees=[];
+ for(const a of candidates.slice(0,40)){
+  if(a.evidence==='height_spectral_with_land_cover_conflict'||a.land_cover?.kind==='built_area')continue;
+  const nums=[a.x,a.y,a.ground_elevation_m,a.height_p90_m,a.equivalent_radius_m];
+  if(!nums.every(Number.isFinite)||a.height_p90_m<2||a.height_p90_m>80||a.equivalent_radius_m<=0||Math.abs(a.x)>81||Math.abs(a.y)>81)continue;
+  const x=a.x+offset[0],y=a.y+offset[1],radius=clamp(a.equivalent_radius_m,.5,20);
+  if(confirmed.some(o=>o.kind!=='solid'&&Math.hypot(x-o.x,y-o.y)<Math.max(o.radius,radius)))continue;
+  const b=a.bounds,validBounds=Array.isArray(b)&&b.length===4&&b.every(Number.isFinite)&&b[2]>b[0]&&b[3]>b[1];
+  const rx=validBounds?clamp((b[2]-b[0])/2,.5,20):radius,ry=validBounds?clamp((b[3]-b[1])/2,.5,20):radius;
+  trees.push({id:String(a.id||'V'),x,y,rx,ry,radius,base_z:a.ground_elevation_m,top_z:a.ground_elevation_m+a.height_p90_m,
+    crownBase:a.ground_elevation_m+a.height_p90_m*.36,kind:a.leaf_type_hint==='evergreen_possible'?'evergreen':'candidate',
+    candidate:true,region:a.region_kind==='canopy_region',hint:a.leaf_type_hint||'unknown'});
+ }
+ return trees;
+}
+function treeFaces(o,groundZ,month){
+ const candidate=!!o.candidate,rx=o.rx||o.radius,ry=o.ry||o.radius,top=o.top_z;
+ const low=candidate?o.crownBase:o.base_z;
+ const ground=candidate?o.base_z:Math.min(low,groundZ);
+ const h=top-low;if(![o.x,o.y,rx,ry,top,low,ground].every(Number.isFinite)||rx<=0||ry<=0||h<=0)return [];
+ const season=o.leaf_start_month??5,end=o.leaf_end_month??10;
+ const leafOn=season<=end?month>=season&&month<=end:month>=season||month<=end;
+ // Candidate imagery represents leaf-on summer height. Only explicitly
+ // confirmed deciduous objects may use their configured leaf season.
+ const bare=!candidate&&o.kind==='deciduous'&&!leafOn;
+ const evergreen=o.kind==='evergreen',rings=evergreen?[[low,.85],[low+h*.38,.7],[low+h*.72,.38],[top,.04]]:[[low,.28],[low+h*.23,.77],[low+h*.52,1],[low+h*.8,.72],[top,.08]];
+ const n=10,ring=(z,r)=>Array.from({length:n},(_,i)=>[o.x+Math.cos(i*2*Math.PI/n)*rx*r,o.y+Math.sin(i*2*Math.PI/n)*ry*r,z]);
+ const label=(candidate?(o.region?'Mögliche Vegetationsgruppe':'Mögliche Baumkrone'):'Bestätigte Baumkrone')+' · '+(candidate?'Sommerdaten; Form geschätzt':bare?'Laubfrei laut Einstellung':'Form schematisch');
+ const out=[],crown=rings.map(([z,r])=>ring(z,r));
+ for(let k=0;k<crown.length-1;k++)for(let i=0;i<n;i++)out.push({kind:'tree',points:[crown[k][i],crown[k][(i+1)%n],crown[k+1][(i+1)%n],crown[k+1][i]],candidate,bare,label,tone:(i+k)%3});
+ // A trunk is illustrative, never claimed to have been measured.
+ // Connected regions do not imply a known number of trunks.
+ if(!o.region&&low>ground+.1){
+  const r=Math.min(rx,ry)*.085,stem=(z)=>Array.from({length:6},(_,i)=>[o.x+Math.cos(i*Math.PI/3)*r,o.y+Math.sin(i*Math.PI/3)*r,z]);
+  const a=stem(ground),b=stem(low+h*.25);
+  for(let i=0;i<6;i++)out.push({kind:'tree',points:[a[i],a[(i+1)%6],b[(i+1)%6],b[i]],candidate,bare,label,stem:true,tone:i%3});
+ }
+ return out;
+}
 export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
  const modules=scene.layout?.modules||[],bearing=scene.bearing||0,night=!frame?.daylight;
  const source=(scene.faces||[]).filter(f=>['roof','wall','ground'].includes(f.kind)&&Array.isArray(f.points)&&f.points.length>=3&&f.points.every(finitePoint));
- const obstacles=(scene.layout?.obstacles||[]).flatMap(obstacleFaces);
+ const approved=scene.layout?.obstacles||[];
+ const obstacles=approved.filter(o=>o.kind==='solid').flatMap(obstacleFaces);
  const center=modules.length?modules.reduce((r,m)=>r.map((v,i)=>v+[m.x,m.y,m.z][i]/modules.length),[0,0,0]):[0,0,0];
  const near=source.filter(f=>f.points.some(p=>Math.hypot(p[0]-center[0],p[1]-center[1])<35));
- const extent=clamp(Math.max(12,...modules.flatMap(m=>rectModule(m,bearing).map(p=>Math.hypot(p[0]-center[0],p[1]-center[1]))))+9,18,55);
+ const candidateTrees=(scene.vegetation||[]).filter(o=>Math.hypot(o.x-center[0],o.y-center[1])<42);
+ const allTrees=options.trees===false?[]:[...approved.filter(o=>o.kind!=='solid'),...candidateTrees];
+ const extent=clamp(Math.max(12,...modules.flatMap(m=>rectModule(m,bearing).map(p=>Math.hypot(p[0]-center[0],p[1]-center[1]))))+9,allTrees.length?25:18,55);
  const groundNear=near.filter(f=>f.kind==='ground').flatMap(f=>f.points.filter(p=>Math.hypot(p[0]-center[0],p[1]-center[1])<22));
  const groundZ=groundNear.length?groundNear.map(p=>p[2]).sort((a,b)=>a-b)[Math.floor(groundNear.length/2)]:center[2]-5;
  const q=rad(angle),c=Math.cos(q),s=Math.sin(q),pitch=rad(options.top?90:48),sp=Math.sin(pitch),cp=Math.cos(pitch),project=([x,y,z])=>[(x-center[0])*c-(y-center[1])*s,-((x-center[0])*s+(y-center[1])*c)*sp-(z-groundZ)*cp];
@@ -127,7 +172,9 @@ export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
  const roofModules=new Map(),free=[];
  for(const m of modules){const row={kind:'module',points:rectModule(m,bearing),m},roof=supportingRoof(m,roofs);
   if(roof){if(!roofModules.has(roof))roofModules.set(roof,[]);roofModules.get(roof).push(row);}else free.push(row);}
- const faces=[...near,...obstacles,...free];
+ const month=frame?.time?Number(new Intl.DateTimeFormat('en',{timeZone:scene.timezone||'Europe/Berlin',month:'numeric'}).format(new Date(frame.time))):7;
+ const trees=allTrees.flatMap(o=>treeFaces(o,groundZ,month));
+ const faces=[...near,...obstacles,...trees,...free];
  faces.sort((a,b)=>depth(b.points)-depth(a.points)||((a.kind==='module')?1:0)-((b.kind==='module')?1:0));
  const caster=[...near.filter(f=>f.kind!=='ground'),...obstacles.filter(f=>!f.canopy)];
  const scenePrefix='shadow-';
@@ -138,6 +185,11 @@ export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
    const a=frame?.modules?.[f.m.id],cells=panelCells(f.m,bearing,a?.samples);
    const title=(f.m.groupName?f.m.groupName+' · ':'')+(f.m.label||f.m.id)+' · '+(!frame?'keine Daten':night?'Nacht':!a?'Horizont fehlt':!a.front?'Sonne hinter Modulebene':a.shade.toFixed(1)+' % Direktschatten');
    return '<g data-module="'+esc(f.m.id)+'" role="button" tabindex="0" aria-label="'+esc(title)+'" class="panel"><title>'+esc(title)+'</title><polygon points="'+coords+'" fill="#28394a" stroke="#88adc7" stroke-width=".08"/>'+cells.map(cell=>'<polygon points="'+poly(cell.points,project)+'" fill="'+cellColor(cell.transmission,a.front,night,options.heatmap!==false)+'" stroke="#253749" stroke-width=".025"/>').join('')+'<polygon points="'+coords+'" fill="none" stroke="'+(selected===f.m.id?'#fff5b4':f.m.color||'#a2c2d6')+'" stroke-width="'+(selected===f.m.id?'.18':'.075')+'"/></g>';
+  }
+  if(f.kind==='tree'){
+   const cols=f.stem?['#8d7359','#a58b6c','#6d5947']:f.bare?['#817b69','#9b937e','#655e50']:night?['#355b50','#406d5b','#477966']:['#477d59','#5b9767','#76af71'];
+   const fill=cols[f.tone],opacity=f.candidate?(f.stem?.65:.38):f.bare?.22:.88;
+   return '<polygon data-tree="'+(f.candidate?'candidate':'confirmed')+'" points="'+coords+'" fill="'+fill+'" fill-opacity="'+opacity+'" stroke="'+(f.candidate?'#a2d9a1':f.bare?'#b6ad98':'#90bb8c')+'" stroke-opacity="'+(f.candidate?.63:.45)+'" stroke-width="'+(f.candidate?'.055':'.035')+'"'+(f.candidate||f.bare?' stroke-dasharray=".22 .18"':'')+'><title>'+esc(f.label)+'</title></polygon>';
   }
   if(f.kind==='obstacle')return '<polygon points="'+coords+'" fill="'+(f.canopy?'#67ac7d':'#ac9877')+'" fill-opacity="'+(f.canopy?.44:.95)+'" stroke="#b1c8b0" stroke-width=".04"/>';
   let shadow='';
@@ -166,7 +218,7 @@ export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
  return line+'<g><title>DOM-Höhenpunkt · '+mark.count+' Modul(e), Objektart unbekannt</title><path d="M'+x+' '+(y-r)+' L'+(x+r)+' '+y+' L'+x+' '+(y+r)+' L'+(x-r)+' '+y+' Z" fill="#ffb45c" stroke="#fff1cd" stroke-width=".065"/><circle cx="'+x+'" cy="'+y+'" r="'+(r+.27)+'" fill="none" stroke="#ffb45c" opacity=".65" stroke-width=".07"/></g>';}).join('');
  // Fit the house/module envelope instead of arbitrarily centring on the ground.
  const focal=modules.flatMap(m=>rectModule(m,bearing)).map(project),cx=focal.length?(Math.min(...focal.map(p=>p[0]))+Math.max(...focal.map(p=>p[0])))/2:0,cy=focal.length?(Math.min(...focal.map(p=>p[1]))+Math.max(...focal.map(p=>p[1])))/2:0;
- const vh=half*1.21;return '<svg class="scene" preserveAspectRatio="xMidYMid meet" viewBox="'+[cx-half,cy-vh*.42,2*half,vh].join(' ')+'" role="img" aria-label="Drehbare 3D-Darstellung von Gebäuden und Modulen"><defs>'+defs+'</defs><polygon points="'+poly(base,project)+'" fill="'+(night?'#263645':'#4d6460')+'" stroke="#83918b" stroke-opacity=".4" stroke-width=".08"/>'+groundShadow+compass+chunks+marks+sunlight+'</svg>';
+ const vh=half*1.21;return '<svg class="scene" preserveAspectRatio="xMidYMid meet" viewBox="'+[cx-half,cy-vh*.42,2*half,vh].join(' ')+'" role="img" aria-label="Drehbare 3D-Darstellung von Gebäuden, Modulen und Vegetationsregionen"><defs>'+defs+'</defs><polygon points="'+poly(base,project)+'" fill="'+(night?'#263645':'#4d6460')+'" stroke="#83918b" stroke-opacity=".4" stroke-width=".08"/>'+groundShadow+compass+chunks+marks+sunlight+'</svg>';
 }
 export function nearestFrame(frames,iso){
  const t=Date.parse(iso);if(!frames?.length||!Number.isFinite(t))return 0;
@@ -180,8 +232,8 @@ function timelineBands(scene,frames,index){
 }
 const kpi=(title,v)=>'<div class="kpi"><b>'+esc(v)+'</b><span>'+esc(title)+'</span></div>';
 class LiveShadow extends HTMLElement{
- constructor(){super();this.attachShadow({mode:'open'});this.angle=35;this.zoom=1;this.top=false;this.heatmap=true;this.markers=true;this.follow=true;this.index=0;this.selected='';this.generation=0;this.entries=[];this.sceneData=null;this.frames=[];this.live=null;}
- setConfig(config){clearInterval(this.timer);this.timer=null;this.config=config||{};this.anchorId=config?.entry_id||null;this.selection=config?.combined===false?(config?.entry_id||null):'all';this.generation++;this.sceneData=null;this.frames=[];this.live=null;this.started=false;this.render();this.start();}
+ constructor(){super();this.attachShadow({mode:'open'});this.angle=35;this.zoom=1;this.top=false;this.heatmap=true;this.markers=true;this.trees=false;this.treeStatus='';this.follow=true;this.index=0;this.selected='';this.generation=0;this.entries=[];this.sceneData=null;this.frames=[];this.live=null;}
+ setConfig(config){clearInterval(this.timer);this.timer=null;this.config=config||{};this.trees=config?.vegetation===true;this.treeStatus='';this.anchorId=config?.entry_id||null;this.selection=config?.combined===false?(config?.entry_id||null):'all';this.generation++;this.sceneData=null;this.frames=[];this.live=null;this.started=false;this.render();this.start();}
  set hass(h){this._hass=h;this.start();}
  connectedCallback(){this.start();}
  disconnectedCallback(){clearInterval(this.timer);this.timer=null;this.started=false;this.generation++;}
@@ -192,8 +244,22 @@ class LiveShadow extends HTMLElement{
    this.nearby=nearbySites(entries,this.anchorId);if(this.selection==='all'&&this.nearby.length<2)this.selection=this.anchorId;
    const targets=this.selection==='all'?this.nearby:entries.filter(e=>e.entry_id===(this.selection||this.anchorId));if(!targets.length)throw Error('Anlage nicht verfügbar.');this.targets=targets;
    const items=await Promise.all(targets.map(async t=>{const req=type=>this._hass.callWS({type,entry_id:t.entry_id});const [scene,day,live]=await Promise.all([req('solar_forecast_3d/shadow_scene'),req('solar_forecast_3d/shadow_day'),req('solar_forecast_3d/shadow_now')]);return {id:t.entry_id,name:t.name,scene,day,frame:live};}));
-   if(tag!==this.generation)return;this.sceneData=combineScenes(items);this.frames=combineDays(items,this.sceneData);this.date=items[0].day.date;this.live=combineFrame(items,this.sceneData);this.index=nearestFrame(this.frames,this.live.time);this.loading=false;this.render();
+   if(tag!==this.generation)return;this.sceneData=combineScenes(items);this.frames=combineDays(items,this.sceneData);this.date=items[0].day.date;this.live=combineFrame(items,this.sceneData);this.index=nearestFrame(this.frames,this.live.time);this.loading=false;this.render();if(this.trees)this.loadTrees();
   }catch(e){if(tag!==this.generation)return;this.error=e.message||String(e);this.loading=false;this.render();}
+ }
+ async loadTrees(){
+  if(!this.sceneData||this.treeLoading===this.generation||this.sceneData.vegetationLoaded)return;
+  const tag=this.generation,scene=this.sceneData,entry=this.targets[0];this.treeLoading=tag;this.treeStatus='Vegetationsdaten werden geladen…';this.render();
+  try{
+   const scan=await this._hass.callWS({type:'solar_forecast_3d/vegetation',entry_id:entry.entry_id});
+   if(tag!==this.generation||scene!==this.sceneData)return;
+   scene.vegetation=vegetationTrees(scan,scene.layout.obstacles,scene.offsets[entry.entry_id]);
+   scene.vegetationLoaded=true;scene.vegetationAttribution=[scan.source_attribution,scan.land_cover_attribution].filter(Boolean).join(' · ');
+   const mid=scene.layout.modules.reduce((r,m)=>[r[0]+m.x/scene.layout.modules.length,r[1]+m.y/scene.layout.modules.length],[0,0]);
+   const near=scene.vegetation.filter(o=>Math.hypot(o.x-mid[0],o.y-mid[1])<42).length;
+   this.treeStatus=near+' mögliche Kronen/Vegetationsgruppen in der Umgebung · Sommerdaten'+(scan.truncated?' · Auswahl begrenzt':'')+(scan.ground_available===false?' · Gelände-Höhen fehlen':'');
+  }catch{if(tag===this.generation)this.treeStatus='Vegetationsdaten nicht verfügbar. Bestätigte Bäume bleiben sichtbar.';}
+  finally{if(this.treeLoading===tag)this.treeLoading=null;if(tag===this.generation)this.render();}
  }
  async refreshLive(){if(this.loading||!this.sceneData||!this.isConnected)return;const tag=this.generation;
   try{const items=await Promise.all(this.targets.map(async t=>({id:t.entry_id,frame:await this._hass.callWS({type:'solar_forecast_3d/shadow_now',entry_id:t.entry_id})})));if(tag!==this.generation)return;const live=combineFrame(items,this.sceneData);this.error='';
@@ -202,17 +268,17 @@ class LiveShadow extends HTMLElement{
   }catch{if(tag===this.generation){this.error='Live-Aktualisierung fehlgeschlagen; letzter Sonnenstand bleibt sichtbar.';this.render();}}
  }
  frame(){return this.follow?this.live:this.frames[this.index];}
- visualOptions(){return {top:this.top,heatmap:this.heatmap,markers:this.markers};}
+ visualOptions(){return {top:this.top,heatmap:this.heatmap,markers:this.markers,trees:this.trees};}
  clock(f){return f?new Date(f.time).toLocaleTimeString('de-DE',{timeZone:this.sceneData?.timezone||'Europe/Berlin',hour:'2-digit',minute:'2-digit'}):'—';}
  render(){const root=this.shadowRoot;if(!root)return;
   const f=this.frame(),mods=this.sceneData?.layout?.modules||[],samples=mods.map(m=>[m,f?.modules?.[m.id]]),st=shadeStats(mods,f),sel=samples.find(([m])=>m.id===this.selected),groupRows=(this.sceneData?.groups||[]).map(g=>{const a=shadeStats(mods.filter(m=>m.group===g.id),f);return '<div class="arrayrow"><b style="color:'+g.color+'">'+esc(g.name)+'</b><span>'+a.total+' Module · '+(f?.daylight?a.front+' sonnenzugewandt · '+a.rear+' Rückseite':'Nacht')+(a.known<a.total?' · '+(a.total-a.known)+' ohne Daten':'')+'</span><strong>'+(a.mean==null?'—':a.mean.toFixed(1)+' % Direktschatten')+'</strong></div>';}).join('');
   const title=esc(this.config?.title||'Live Shadow · 3D');
-  root.innerHTML='<style>'+css+'</style><ha-card><div class="shell"><div class="header"><div><h2>'+title+'</h2><div class="sub">Sonnenstand & modellierter Direktschatten</div></div><select class="picker" id="entry" aria-label="PV-Anlage">'+((this.nearby?.length>1?'<option value="all" '+(this.selection==='all'?'selected':'')+'>Gemeinsam · '+this.nearby.length+' Anlagen</option>':'')+this.entries.map(e=>'<option value="'+esc(e.entry_id)+'" '+(e.entry_id===(this.selection||this.anchorId)?'selected':'')+'>'+esc(e.name)+'</option>').join(''))+'</select></div>'+(this.error?'<div class="error">'+esc(this.error)+'</div>':'')+(this.loading?'<div class="sub">3D-Gebäudedaten und Schatten werden geladen…</div>':'')+(!this.sceneData?'<button id="retry">Neu laden</button>':'<div class="stage"><div class="visual" id="visual">'+makeScene(this.sceneData,f,this.angle,this.zoom,this.selected,this.visualOptions())+'</div><div class="badge">'+(this.follow?'● LIVE':'ZEITVORSCHAU')+' · '+this.clock(f)+(f&&!f.daylight?' · Nacht':'')+'</div></div><div class="controls"><button id="left" aria-label="Nach links drehen">↶</button><button id="right" aria-label="Nach rechts drehen">↷</button><button id="out" aria-label="Verkleinern">−</button><button id="in" aria-label="Vergrößern">+</button><button id="reset">Ansicht</button><button id="live" aria-pressed="'+this.follow+'">● Jetzt</button></div><div class="smallbuttons"><button id="top" aria-pressed="'+this.top+'">Draufsicht</button><button id="heatmap" aria-pressed="'+this.heatmap+'">Heatmap</button><button id="markers" aria-pressed="'+this.markers+'">DSM-Hindernisse</button></div><div class="timeline"><strong id="clock">'+this.clock(f)+'</strong><input id="time" type="range" min="0" max="'+Math.max(0,this.frames.length-1)+'" step="1" value="'+this.index+'" aria-label="Uhrzeit heute"></div><div class="legend time-labels"><span>00:00</span><span>Tagessimulation · 5-Minuten-Schritte</span><span>24:00</span></div>'+timelineBands(this.sceneData,this.frames,this.index)+'<div class="kpis">'+kpi('Sonnenhöhe',f?f.elevation.toFixed(1)+'°':'—')+kpi('Azimut · 0° Nord',f?f.azimuth.toFixed(1)+'°':'—')+kpi('Sonnenzugewandt',f?.daylight?st.front+' / '+st.total:'Nacht')+kpi('Davon mit Schatten',f?.daylight?st.shaded+' / '+st.front:'—')+kpi('Direktschatten · Fläche',st.mean==null?'—':st.mean.toFixed(1)+' %')+'</div>'+groupRows+'<div class="legend"><span>Direktlicht</span><span class="gradient"></span><span>Schatten</span><span>Violett: Sonne hinter Paneelebene</span><span class="marker">◆ DSM-Höhenpunkt</span></div>'+(sel?'<div class="detail"><strong>'+esc(sel[0].groupName+' · '+sel[0].label)+'</strong> · '+(sel[1]?.shade==null?'Kein direktes Licht':!sel[1].front?'Sonne hinter Modulebene':sel[1].shade.toFixed(1)+' % Direktschatten')+' · Datenabdeckung '+(sel[1]?Math.round(sel[1].coverage*100)+' %':'—')+(sel[1]?.limiter?' · DSM-Hindernis ca. '+sel[1].limiter.distance_m.toFixed(1)+' m entfernt, Höhenwinkel '+sel[1].limiter.horizon_deg.toFixed(1)+'°':'')+'</div>':'')+'<div class="note">'+esc(this.sceneData.source)+(this.sceneData.truncated?' · Umgebung gekürzt':'')+'. Die Heatmap zeigt geometrisch blockiertes Direktlicht auf sonnenzugewandten Modulen (flächengewichtet), nicht den prozentualen Ertragsverlust. Orange Rauten markieren anonyme DSM-Begrenzungspunkte, keine nachgewiesenen Bäume. Geometrische Gebäudeschatten sind Orientierung. Kein Wetter, keine Echtzeitmessung. '+(!this.sceneData.faces?.length?'Keine Gebäudeflächen verfügbar; nur Module dargestellt.':'')+'</div>')+'</div></ha-card>';
+  root.innerHTML='<style>'+css+'</style><ha-card><div class="shell"><div class="header"><div><h2>'+title+'</h2><div class="sub">Sonnenstand & modellierter Direktschatten</div></div><select class="picker" id="entry" aria-label="PV-Anlage">'+((this.nearby?.length>1?'<option value="all" '+(this.selection==='all'?'selected':'')+'>Gemeinsam · '+this.nearby.length+' Anlagen</option>':'')+this.entries.map(e=>'<option value="'+esc(e.entry_id)+'" '+(e.entry_id===(this.selection||this.anchorId)?'selected':'')+'>'+esc(e.name)+'</option>').join(''))+'</select></div>'+(this.error?'<div class="error">'+esc(this.error)+'</div>':'')+(this.loading?'<div class="sub">3D-Gebäudedaten und Schatten werden geladen…</div>':'')+(!this.sceneData?'<button id="retry">Neu laden</button>':'<div class="stage"><div class="visual" id="visual">'+makeScene(this.sceneData,f,this.angle,this.zoom,this.selected,this.visualOptions())+'</div><div class="badge">'+(this.follow?'● LIVE':'ZEITVORSCHAU')+' · '+this.clock(f)+(f&&!f.daylight?' · Nacht':'')+'</div></div><div class="controls"><button id="left" aria-label="Nach links drehen">↶</button><button id="right" aria-label="Nach rechts drehen">↷</button><button id="out" aria-label="Verkleinern">−</button><button id="in" aria-label="Vergrößern">+</button><button id="reset">Ansicht</button><button id="live" aria-pressed="'+this.follow+'">● Jetzt</button></div><div class="smallbuttons"><button id="top" aria-pressed="'+this.top+'">Draufsicht</button><button id="heatmap" aria-pressed="'+this.heatmap+'">Heatmap</button><button id="markers" aria-pressed="'+this.markers+'">DSM-Hindernisse</button><button id="trees" aria-pressed="'+this.trees+'">Bäume</button></div>'+(this.trees&&this.treeStatus?'<div class="sub">'+esc(this.treeStatus)+'</div>':'')+'<div class="timeline"><strong id="clock">'+this.clock(f)+'</strong><input id="time" type="range" min="0" max="'+Math.max(0,this.frames.length-1)+'" step="1" value="'+this.index+'" aria-label="Uhrzeit heute"></div><div class="legend time-labels"><span>00:00</span><span>Tagessimulation · 5-Minuten-Schritte</span><span>24:00</span></div>'+timelineBands(this.sceneData,this.frames,this.index)+'<div class="kpis">'+kpi('Sonnenhöhe',f?f.elevation.toFixed(1)+'°':'—')+kpi('Azimut · 0° Nord',f?f.azimuth.toFixed(1)+'°':'—')+kpi('Sonnenzugewandt',f?.daylight?st.front+' / '+st.total:'Nacht')+kpi('Davon mit Schatten',f?.daylight?st.shaded+' / '+st.front:'—')+kpi('Direktschatten · Fläche',st.mean==null?'—':st.mean.toFixed(1)+' %')+'</div>'+groupRows+'<div class="legend"><span>Direktlicht</span><span class="gradient"></span><span>Schatten</span><span>Violett: Sonne hinter Paneelebene</span><span class="marker">◆ DSM-Höhenpunkt</span>'+(this.trees?'<span style="color:#86c58a">▧ Mögliche Baumkrone · grün gestrichelt</span>':'')+'</div>'+(sel?'<div class="detail"><strong>'+esc(sel[0].groupName+' · '+sel[0].label)+'</strong> · '+(sel[1]?.shade==null?'Kein direktes Licht':!sel[1].front?'Sonne hinter Modulebene':sel[1].shade.toFixed(1)+' % Direktschatten')+' · Datenabdeckung '+(sel[1]?Math.round(sel[1].coverage*100)+' %':'—')+(sel[1]?.limiter?' · DSM-Hindernis ca. '+sel[1].limiter.distance_m.toFixed(1)+' m entfernt, Höhenwinkel '+sel[1].limiter.horizon_deg.toFixed(1)+'°':'')+'</div>':'')+'<div class="note">'+esc(this.sceneData.source)+(this.sceneData.truncated?' · Umgebung gekürzt':'')+'. Die Heatmap zeigt geometrisch blockiertes Direktlicht auf sonnenzugewandten Modulen (flächengewichtet), nicht den prozentualen Ertragsverlust. Orange Rauten markieren anonyme DSM-Begrenzungspunkte. Grüne gestrichelte Kronen zeigen Vegetationskandidaten aus amtlichen Sommer-Höhendaten und Luftbild; Form, Stamm und Baumzahl sind nicht vermessen. Bestätigte Kronen sind kräftiger dargestellt. Diese Baumdarstellung verändert weder Schattenberechnung noch Prognose. Geometrische Gebäudeschatten sind Orientierung. Kein Wetter, keine Echtzeitmessung. '+(this.trees&&this.sceneData.vegetationAttribution?esc(this.sceneData.vegetationAttribution)+' · ':'')+(!this.sceneData.faces?.length?'Keine Gebäudeflächen verfügbar; nur Module dargestellt.':'')+'</div>')+'</div></ha-card>';
   const on=(id,event,fn)=>root.getElementById(id)?.addEventListener(event,fn);
-  on('entry','change',e=>{this.selection=e.target.value;this.sceneData=null;this.frames=[];this.live=null;this.selected='';this.follow=true;this.load();});on('retry','click',()=>this.load());
+  on('entry','change',e=>{this.selection=e.target.value;this.sceneData=null;this.frames=[];this.live=null;this.treeStatus='';this.selected='';this.follow=true;this.load();});on('retry','click',()=>this.load());
   for(const [id,delta] of [['left',-30],['right',30]])on(id,'click',()=>{this.angle=(this.angle+delta+360)%360;this.render();});
   for(const [id,delta] of [['out',-.2],['in',.2]])on(id,'click',()=>{this.zoom=clamp(this.zoom+delta,.65,2.4);this.render();});
-  on('reset','click',()=>{this.angle=35;this.zoom=1;this.top=false;this.render();});on('top','click',()=>{this.top=!this.top;this.render();});on('heatmap','click',()=>{this.heatmap=!this.heatmap;this.render();});on('markers','click',()=>{this.markers=!this.markers;this.render();});on('live','click',()=>{this.follow=true;this.index=nearestFrame(this.frames,this.live?.time);this.error='';this.render();this.refreshLive();});
+  on('reset','click',()=>{this.angle=35;this.zoom=1;this.top=false;this.render();});on('top','click',()=>{this.top=!this.top;this.render();});on('heatmap','click',()=>{this.heatmap=!this.heatmap;this.render();});on('markers','click',()=>{this.markers=!this.markers;this.render();});on('trees','click',()=>{this.trees=!this.trees;this.render();if(this.trees)this.loadTrees();});on('live','click',()=>{this.follow=true;this.index=nearestFrame(this.frames,this.live?.time);this.error='';this.render();this.refreshLive();});
   // Do not replace the input during a drag. Update the visualization and label
   // immediately, then refresh summaries once the user releases the thumb.
   on('time','input',e=>{this.follow=false;this.index=Number(e.target.value);const v=root.getElementById('visual');v.innerHTML=makeScene(this.sceneData,this.frame(),this.angle,this.zoom,this.selected,this.visualOptions());root.getElementById('clock').textContent=this.clock(this.frame());for(const line of root.querySelectorAll('.band svg line')){line.setAttribute('x1',this.index);line.setAttribute('x2',this.index);}const badge=root.querySelector('.badge');if(badge)badge.textContent='ZEITVORSCHAU · '+this.clock(this.frame())+(this.frame()?.daylight?'':' · Nacht');});
