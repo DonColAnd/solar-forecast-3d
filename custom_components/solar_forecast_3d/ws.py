@@ -83,7 +83,11 @@ def forecast(hass,connection,msg):
         _,c=_get(hass,msg["entry_id"])
         if c is None or not c.last_update_success or c.module_forecast is None:
             connection.send_result(msg["id"],None);return
-        connection.send_result(msg["id"],{"layout":c.layout.as_json(),"aggregate":_rows(c.module_forecast.aggregate),"modules":{k:_rows(v) for k,v in c.module_forecast.modules.items()}})
+        f=c.module_forecast
+        result={"layout":c.layout.as_json(),"aggregate":_rows(f.aggregate),"modules":{k:_rows(v) for k,v in f.modules.items()}}
+        if c.layout.electrical is not None:
+            result["electrical"]={"model":"datasheet_iv_v1","trackers":{str(k):_rows(v) for k,v in f.trackers.items()},"strings":f.strings}
+        connection.send_result(msg["id"],result)
     except ValueError as exc:connection.send_error(msg["id"],"invalid_entry",str(exc))
 
 @websocket_api.websocket_command({"type":"solar_forecast_3d/horizon",vol.Required("entry_id"):str,vol.Required("module_id"):str})

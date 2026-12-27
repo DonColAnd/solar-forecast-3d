@@ -14,7 +14,7 @@ async def async_setup(hass, config):
     if getattr(hass,"http",None) is not None:
         url="/solar_forecast_3d/module-studio.js"
         await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).parent/"module-studio.js"),False)])
-        if DATA_EXTRA_MODULE_URL in hass.data:add_extra_js_url(hass,url+"?v=0.1.0-alpha.8")
+        if DATA_EXTRA_MODULE_URL in hass.data:add_extra_js_url(hass,url+"?v=0.1.0-alpha.9")
     return True
 
 

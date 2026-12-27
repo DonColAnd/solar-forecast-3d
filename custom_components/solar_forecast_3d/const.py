@@ -1,6 +1,6 @@
 """Shared constants."""
 DOMAIN = "solar_forecast_3d"
-VERSION = "0.1.0a8"
+VERSION = "0.1.0a9"
 PROVIDER = "Geobasis NRW DOM1"
 WCS_URL = "https://www.wcs.nrw.de/geobasis/wcs_nw_dom"
 COVERAGE_ID = "nw_dom"

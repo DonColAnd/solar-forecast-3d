@@ -63,10 +63,12 @@ class ProductionLearning:
         self.site=site
         self.wp=sum(m.wp for m in layout.modules) if layout else array.wp
         self.cap=array.ac_limit_w
-        self.store=Store(hass,1,f"{DOMAIN}.{entry.entry_id}.production_learning")
+        detailed=layout is not None and layout.electrical is not None
+        suffix=".electrical_v1" if detailed else ""
+        self.store=Store(hass,1,f"{DOMAIN}.{entry.entry_id}.production_learning{suffix}")
         # A model / layout / sensor change invalidates prior residuals, not the
         # integration's physical forecast. Never blend ratios across versions.
-        identity={"model":MODEL_VERSION,"physical_version":VERSION,"horizon_model":HORIZON_MODEL,
+        identity={"model":MODEL_VERSION,"physical_version":VERSION if detailed else "0.1.0a8","horizon_model":HORIZON_MODEL,
                   "config":dict(entry.data),"options":dict(entry.options)}
         self.identity=sha256(json.dumps(identity,sort_keys=True,default=str).encode()).hexdigest()
         self.archive=LearningArchive()

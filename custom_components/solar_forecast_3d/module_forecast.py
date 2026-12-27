@@ -6,7 +6,7 @@ idealized bounded optimizers. The independent geometrical DC reference is
 kept separate from mismatch/converter loss and shared AC clipping.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 import math
 import numpy as np
 import pandas as pd
@@ -14,12 +14,15 @@ import pvlib
 from .forecast import WEATHER_FIELDS
 from .layout import Module,Layout,sample_points
 from .geo import Site,projected_site
+from .electrical import ElectricalSimulator,block_mpp,string_summary
 from .shading import sky_view_factor,beam_transmission,split_geometric_loss
 
 @dataclass
 class ModuleForecast:
     aggregate:pd.DataFrame
     modules:dict[str,pd.DataFrame]
+    trackers:dict[int,pd.DataFrame]=field(default_factory=dict)
+    strings:list[dict]=field(default_factory=list)
 
 
 def _blocks_iv(m:Module,block_power, amps):
@@ -114,6 +117,8 @@ def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFram
     elev=pos["apparent_elevation"].to_numpy();az=pos["azimuth"].to_numpy();up=elev>0
     dni,dhi,ghi=(np.maximum(0,np.repeat(inp[:,i],12)) for i in range(3));temp=np.repeat(inp[:,3],12)
     blocks={};base={};geom={};shades={};sky_factors={};direct_losses={};diffuse_losses={}
+    detailed=layout.electrical is not None
+    iv={};full_iv={}
     months=times.month.to_numpy();unique_months=np.unique(months)
     # Optional entry-local cache belongs to one fixed layout/horizon identity.
     # Reuse per-group sky integration on subsequent weather refreshes.
@@ -148,23 +153,56 @@ def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFram
         full=beam+sky+ground
         partial=beam[:,None]*ratio+sky[:,None]*sky_ratio+ground[:,None]
         def dc(poa,wp,air):return wp*poa/1000*np.maximum(0,1-.004*(air+(45-20)/800*poa-25))
-        base[m.id]=dc(full,m.wp,temp)
-        blocks[m.id]=dc(partial,m.wp/3,temp[:,None]);geom[m.id]=blocks[m.id].sum(axis=1)
+        if detailed:
+            spec=layout.electrical.module(m.id)
+            iv[m.id]=spec.block_iv(partial,temp[:,None])
+            full_iv[m.id]=spec.block_iv(np.repeat(full[:,None],3,axis=1),temp[:,None])
+            base[m.id]=block_mpp(full_iv[m.id]).sum(axis=1)
+            blocks[m.id]=block_mpp(iv[m.id])
+        else:
+            base[m.id]=dc(full,m.wp,temp)
+            blocks[m.id]=dc(partial,m.wp/3,temp[:,None])
+        geom[m.id]=blocks[m.id].sum(axis=1)
         direct,diffuse=split_geometric_loss(base[m.id][:,None]/3-blocks[m.id],beam[:,None]*(1-ratio),sky[:,None]*(1-sky_ratio))
         direct_losses[m.id]=direct.sum(axis=1);diffuse_losses[m.id]=diffuse.sum(axis=1)
     groups={}
     for m in layout.modules:groups.setdefault(m.mppt,{}).setdefault(m.string,[]).append(m)
     dc={m.id:np.zeros(len(times)) for m in layout.modules}
-    for t in range(len(times)):
-        if not up[t]:continue
-        powers={m.id:blocks[m.id][t] for m in layout.modules};actual=topology_dc(layout,powers,groups)
-        for k,v in actual.items():dc[k][t]=min(v,geom[k][t])
-    raw=sum(dc.values());ref=sum(base.values());ac=raw*derate;baseline=ref*derate
-    if ac_limit_w is not None:ac=np.minimum(ac,ac_limit_w);baseline=np.minimum(baseline,ac_limit_w)
+    tracker_samples={};loss_samples={};trackers={}
+    baseline_dc=None
+    if detailed:
+        # Weather intervals have descending five-minute midpoints within each
+        # hour. Hysteresis must run in UTC chronological order, not row order.
+        solver=ElectricalSimulator(layout);unshaded_solver=ElectricalSimulator(layout)
+        ac=np.zeros(len(times));baseline=np.zeros(len(times))
+        baseline_dc={m.id:np.zeros(len(times)) for m in layout.modules}
+        for t in np.argsort(times.asi8):
+            if not up[t]:
+                solver.on=False;unshaded_solver.on=False;continue
+            actual,ac[t],diagnostics,loss=solver.step({k:v[t] for k,v in iv.items()},True,ac_limit_w)
+            ideal,baseline[t],_,_=unshaded_solver.step({k:v[t] for k,v in full_iv.items()},True,ac_limit_w)
+            for k,v in actual.items():dc[k][t]=v
+            for k,v in ideal.items():baseline_dc[k][t]=v
+            for k,values in diagnostics.items():
+                sample=tracker_samples.setdefault(k,{})
+                for field,value in values.items():
+                    # Voltage averages use only operating/illuminated samples.
+                    fill=np.nan if field in ("operating_v","unconstrained_mpp_v") else 0.
+                    sample.setdefault(field,np.full(len(times),fill))[t]=value
+            for k,v in loss.items():loss_samples.setdefault(k,np.zeros(len(times)))[t]=v
+        raw=sum(dc.values());ref=sum(baseline_dc.values())
+    else:
+        for t in range(len(times)):
+            if not up[t]:continue
+            powers={m.id:blocks[m.id][t] for m in layout.modules};actual=topology_dc(layout,powers,groups)
+            for k,v in actual.items():dc[k][t]=min(v,geom[k][t])
+        raw=sum(dc.values());ref=sum(base.values());ac=raw*derate;baseline=ref*derate
+        if ac_limit_w is not None:ac=np.minimum(ac,ac_limit_w);baseline=np.minimum(baseline,ac_limit_w)
     idx=ends-pd.Timedelta(hours=1);md={};mean=lambda v:np.asarray(v).reshape(-1,12).mean(axis=1)
     for m in layout.modules:
         k=m.id;power=np.divide(dc[k],raw,out=np.zeros_like(raw),where=raw>0)*ac
-        baseline_k=np.divide(base[k],ref,out=np.zeros_like(ref),where=ref>0)*baseline
+        baseline_contribution=baseline_dc[k] if detailed else base[k]
+        baseline_k=np.divide(baseline_contribution,ref,out=np.zeros_like(ref),where=ref>0)*baseline
         s=shades[k].reshape(-1,12);n=np.isfinite(s).sum(axis=1)
         shade=np.divide(np.nansum(s,axis=1)*100,n,out=np.full(len(n),np.nan),where=n>0)
         md[k]=pd.DataFrame({"wh":mean(power),"unshaded_wh":mean(baseline_k),
@@ -177,6 +215,28 @@ def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFram
         "geometric_dc_loss_wh":mean(sum(direct_losses[k]+diffuse_losses[k] for k in dc)),
         "direct_dc_loss_wh":mean(sum(direct_losses.values())),"diffuse_dc_loss_wh":mean(sum(diffuse_losses.values())),
         "electrical_dc_loss_wh":mean(sum(np.maximum(0,geom[k]-dc[k]) for k in dc)),
-        "ac_clipping_wh":mean(np.maximum(0,raw*derate-ac)),
+        "ac_clipping_wh":mean(loss_samples.get("ac_clipping_w",np.zeros(len(times)))) if detailed else mean(np.maximum(0,raw*derate-ac)),
         "solar_azimuth_deg":solar_mid["azimuth"].to_numpy(),"solar_elevation_deg":solar_mid["apparent_elevation"].to_numpy()},index=idx)
+    if detailed:
+        for key in ("mppt_voltage_loss","mppt_current_loss","startup_loss","inverter_conversion_loss"):
+            agg[key+"_wh"]=mean(loss_samples.get(key+"_w",np.zeros(len(times))))
+        agg["inverter_on_fraction"]=mean(loss_samples.get("inverter_on",np.zeros(len(times))))
+        agg["dc_delivered_wh"]=mean(raw)
+        for tracker in groups:
+            samples=tracker_samples.get(tracker,{})
+            data={}
+            for fld in ("operating_v","unconstrained_mpp_v","operating_a","open_circuit_v","isc_a","available_dc_w","dc_w",
+                        "voltage_loss_w","current_loss_w","startup_loss_w","bypassed_groups","below_mppt_min",
+                        "outside_rated_range","overvoltage","isc_rating_exceeded"):
+                v=samples.get(fld,np.full(len(times),np.nan if fld in ("operating_v","unconstrained_mpp_v") else 0.))
+                if fld in ("operating_v","unconstrained_mpp_v"):
+                    grid=v.reshape(-1,12);n=np.isfinite(grid).sum(axis=1)
+                    data[fld]=np.divide(np.nansum(grid,axis=1),n,out=np.full(len(n),np.nan),where=n>0)
+                elif fld in ("open_circuit_v","isc_a"):
+                    data[fld+"_max"]=v.reshape(-1,12).max(axis=1)
+                elif fld.endswith("_w"):
+                    data[fld+"h"]=mean(v)
+                else:data[fld]=mean(v)
+            trackers[tracker]=pd.DataFrame(data,index=idx)
+        return ModuleForecast(agg,md,trackers,string_summary(layout))
     return ModuleForecast(agg,md)

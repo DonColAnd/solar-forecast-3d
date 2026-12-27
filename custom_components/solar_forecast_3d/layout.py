@@ -5,6 +5,7 @@ import math,re
 import numpy as np
 from .geo import Site,Horizon,projected_site,download_surface,horizon_from_grid,read_surface_grid,prepare_surface,GeoDataError
 from .obstructions import Obstruction,MAX_OBSTACLES
+from .electrical import ElectricalConfig
 
 MAX_MODULES=80
 HORIZON_MODEL=2
@@ -38,6 +39,7 @@ class Layout:
     mppt_count:int
     modules:tuple[Module,...]
     obstacles:tuple[Obstruction,...]=()
+    electrical:ElectricalConfig|None=None
 
     @classmethod
     def from_dict(cls,data):
@@ -54,9 +56,15 @@ class Layout:
         if not isinstance(items,list) or len(items)>MAX_OBSTACLES:raise ValueError("At most 16 additional obstacles")
         obstacles=tuple(Obstruction.from_dict(o) for o in items)
         if len({o.id for o in obstacles})!=len(obstacles):raise ValueError("Duplicate obstacle ID")
-        return cls(count,modules,obstacles)
+        electrical=ElectricalConfig.from_dict(data["electrical"],modules,count) if data.get("electrical") is not None else None
+        return cls(count,modules,obstacles,electrical)
 
-    def as_json(self):return {"mppt_count":self.mppt_count,"modules":[asdict(m) for m in self.modules],"obstacles":[asdict(o) for o in self.obstacles]}
+    def geometry_json(self):return {"mppt_count":self.mppt_count,"modules":[asdict(m) for m in self.modules],"obstacles":[asdict(o) for o in self.obstacles]}
+
+    def as_json(self):
+        result=self.geometry_json()
+        if self.electrical is not None:result["electrical"]=self.electrical.as_json()
+        return result
 
 
 def sample_points(m:Module,bearing:float,points_per_group:int=POINTS_PER_GROUP):

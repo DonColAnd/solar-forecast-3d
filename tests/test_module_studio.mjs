@@ -18,3 +18,16 @@ const draft=vegetationObstacle(c);assert.equal(draft.kind,'deciduous');assert.eq
 assert.equal(vegetationObstacle({...c,leaf_type_hint:'unknown'}).kind,'solid');assert.equal(vegetationObstacle({...c,leaf_type_hint:'evergreen_possible'}).kind,'evergreen');
 assert.match(vegetationBoxes({candidates:[c]},'V01'),/fill-opacity="0.25"/);assert.match(vegetationBoxes({candidates:[c]},null),/fill-opacity="0.09"/);assert.equal(vegetationBoxes({candidates:[{...c,bounds:['<img',0,1,1]}]},null),'');
 console.log('PASS vegetation overlay, explicit canopy confirmation, editable lower crown height and conservative unknown fallback');
+const {sungrowSH8Profile,parseEfficiencyCurve,validateElectrical,electricalStringRows}=await import('data:text/javascript;base64,'+src.toString('base64'));
+const moduleSpec={model:'Synthetic 445',vmp:32.4,voc:39.6,imp:445/32.4,isc:14.4,alpha_isc_pct:.045,beta_voc_pct:-.25,gamma_pmp_pct:-.35,beta_vmp_pct:null,cells_series:54,noct_c:45,diode_ideality:1.2,bypass_drop_v:.5};
+const inv=sungrowSH8Profile(),profile={confirmed:true,default_module:moduleSpec,inverter:inv,module_overrides:{}};
+const ms=Array.from({length:19},(_,i)=>({...m,id:'T'+i,mppt:i<7?1:2,string:'s',mode:'series'}));
+assert.equal(validateElectrical(profile,ms,2),profile);
+assert.deepEqual(electricalStringRows(profile,ms).map(r=>r.count),[7,12]);
+assert(Math.abs(electricalStringRows(profile,ms)[0].margin-26.8)<1e-9);
+assert.throws(()=>validateElectrical({...profile,confirmed:false},ms,2));
+assert.throws(()=>validateElectrical({...profile,default_module:{...moduleSpec,imp:10}},ms,2));
+assert.throws(()=>validateElectrical(profile,[{...ms[0],mode:'optimizer'}],2));
+assert.deepEqual(parseEfficiencyCurve('1:80; 5:94; 100:98'),[[1,80],[5,94],[100,98]]);
+assert.throws(()=>parseEfficiencyCurve('5:95;1:90'));assert.throws(()=>parseEfficiencyCurve('1:;5:95'));
+console.log('PASS datasheet confirmation, Sungrow nameplate preset, series voltage margins and efficiency curve validation');

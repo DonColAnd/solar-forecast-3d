@@ -276,3 +276,69 @@ async def test_vegetation_admin_ws_no_layout_or_forecast_change(hass,enable_cust
             await client.send_json_auto_id(cmd);reply=await client.receive_json();assert reply['success'] and reply['result']==result
         assert scan.call_count==1 and entry.options==old_layout and c.data is old_data
     assert await hass.config_entries.async_unload(entry.entry_id);await hass.async_block_till_done()
+
+@pytest.mark.asyncio
+async def test_electrical_profile_save_validation_forecast_and_legacy_revert(
+        hass,enable_custom_integrations,fake_services,hass_ws_client,hass_read_only_access_token):
+    old={k:v for k,v in ARRAY.items() if k not in ("location","confirm_panel_center")}
+    modules=[]
+    for group,n in ((1,7),(2,12)):
+        for i in range(n):
+            modules.append(dict(id=f"M{group}_{i}",x=-25+2*i,y=group*5,z=50,tilt=40,
+                                azimuth=132 if group==1 else 312,width=1.1,height=1.8,
+                                wp=445,mppt=group,string="s",mode="series"))
+    from custom_components.solar_forecast_3d.layout import Layout
+    plain=Layout.from_dict({"mppt_count":2,"modules":modules}).as_json()
+    profile={"confirmed":True,"default_module":{
+        "model":"Synthetic 445","vmp":32.4,"voc":39.6,"imp":445/32.4,"isc":14.4,
+        "alpha_isc_pct":.045,"beta_voc_pct":-.25,"gamma_pmp_pct":-.35,
+        "cells_series":54,"noct_c":45},
+        "inverter":{"model":"Synthetic test SH8 limits","mppt_count":2,"start_v":250,
+        "mppt_min_v":200,"mppt_max_v":950,"max_dc_v":1000,"rated_min_v":330,
+        "rated_max_v":850,"max_current_a":12.5,"max_isc_a":16,"max_strings_per_mppt":1,
+        "nominal_ac_w":8000,"efficiency_pct":97.9,"dc_loss_pct":0,"auxiliary_w":0,
+        "start_power_w":0,"stop_power_w":0}}
+    entry=MockConfigEntry(domain=DOMAIN,title="Electrical test",data={**old,**GENERIC},
+                          options={"module_layout":plain})
+    entry.add_to_hass(hass)
+    az=tuple(range(0,360,2));flat=Horizon(az,(0.,)*len(az),50,150,1.)
+    with patch("custom_components.solar_forecast_3d.coordinator.geometry_horizons",
+               return_value={m["id"]:[flat]*27 for m in modules}) as geometry:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        legacy=hass.data[DOMAIN][entry.entry_id]
+        assert legacy.layout.electrical is None and geometry.call_count==1
+        legacy_frame=legacy.data.copy();legacy_identity=legacy.learning.identity
+        client=await hass_ws_client();readonly=await hass_ws_client(access_token=hass_read_only_access_token)
+        async def ws(command,**kw):
+            await client.send_json_auto_id({"type":"solar_forecast_3d/"+command,"entry_id":entry.entry_id,**kw})
+            return await client.receive_json()
+        await readonly.send_json_auto_id({"type":"solar_forecast_3d/save_layout","entry_id":entry.entry_id,
+                  "layout":{**plain,"electrical":profile},"confirmed":True})
+        assert not (await readonly.receive_json())["success"]
+        bad={**profile,"confirmed":False}
+        assert not (await ws("save_layout",layout={**plain,"electrical":bad},confirmed=True))["success"]
+        assert not entry.options["module_layout"].get("electrical")
+        assert (await ws("save_layout",layout={**plain,"electrical":profile},confirmed=True))["success"]
+        await hass.async_block_till_done()
+        c=hass.data[DOMAIN][entry.entry_id]
+        assert c.last_update_success and c.layout.electrical is not None
+        assert geometry.call_count==1  # electrical-only changes do not download geometry again
+        assert c.learning.identity!=legacy_identity
+        ans=await ws("forecast");assert ans["success"]
+        f=ans["result"]
+        assert f["electrical"]["model"]=="datasheet_iv_v1"
+        assert set(f["electrical"]["trackers"])=={"1","2"}
+        assert [x["module_count"] for x in f["electrical"]["strings"]]==[7,12]
+        assert len(f["aggregate"])==48 and "mppt_voltage_loss_wh" in f["aggregate"][0]
+        energy=await async_get_solar_forecast(hass,entry.entry_id)
+        assert energy["wh_hours"]=={ts.isoformat():round(float(v)) for ts,v in c.data.wh.items()}
+        assert (await ws("save_layout",layout=plain,confirmed=True))["success"]
+        await hass.async_block_till_done()
+        c=hass.data[DOMAIN][entry.entry_id]
+        assert c.layout.electrical is None and geometry.call_count==1
+        pd.testing.assert_frame_equal(c.data,legacy_frame)
+        assert c.learning.identity==legacy_identity
+        assert not (await ws("forecast"))["result"].get("electrical")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

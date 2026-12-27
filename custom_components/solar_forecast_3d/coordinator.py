@@ -43,7 +43,7 @@ class SolarCoordinator(DataUpdateCoordinator):
             if self.layout is not None:
                 if self.module_horizons is None:
                     stored = await self.module_store.async_load()
-                    identity = {"site": asdict(self.site), "layout": self.layout.as_json(), "model": HORIZON_MODEL}
+                    identity = {"site": asdict(self.site), "layout": self.layout.geometry_json(), "model": HORIZON_MODEL}
                     if stored and stored.get("identity") == identity:
                         try:
                             self.module_horizons = {k:[Horizon(**h) for h in hs] for k,hs in stored["horizons"].items()}
