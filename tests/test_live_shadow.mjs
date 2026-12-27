@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 globalThis.HTMLElement=class{};globalThis.customElements={get:()=>false,define:()=>{}};globalThis.window={};
-const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame,combineScenes,combineFrame,combineDays,nearbySites,shadeStats,vegetationTrees}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
+const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame,combineScenes,combineFrame,combineDays,nearbySites,shadeStats,vegetationTrees,treeFaces,projectedLobe}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
 assert(Math.abs(sunVector(180,45)[1]+Math.SQRT1_2)<1e-10);
 const m={id:'M1',x:0,y:0,z:10,azimuth:180,tilt:30,width:1,height:2};
 const data=Buffer.from([...Array(18).fill(100),...Array(9).fill(0)]).toString('base64');
@@ -41,3 +41,25 @@ assert.match(winterHTML,/Sommerdaten; Form geschätzt/);assert.doesNotMatch(make
 assert.equal((winterHTML.match(/data-module=/g)||[]).length,1);assert.equal(shadeStats(treeScene.layout.modules,winter).mean,33.33);
 assert.match(makeScene(treeScene,{...winter,daylight:false}),/data-tree="candidate"/);
 console.log('PASS vegetation evidence, coordinates, deduplication, seasons, night, visibility and unchanged module statistics');
+
+// Organic crown, tree trunk and branches remain purely visual.
+const shapes=treeFaces(vt[0],0,12),groupShapes=treeFaces(vt[1],0,12);
+assert(shapes.some(s=>s.kind==='tree-lobe'));assert(shapes.some(s=>s.kind==='tree-stem'));assert(shapes.some(s=>s.kind==='tree-footprint'));
+assert(groupShapes.some(s=>s.kind==='tree-branch'));assert(!groupShapes.some(s=>s.kind==='tree-stem')); // schematic supports only
+for(const shape of shapes.filter(s=>s.kind==='tree-lobe')){
+ const [x,y,z]=shape.points[0],[rx,ry,rz]=shape.radii;
+ assert(Math.abs(x-vt[0].x)+rx<=vt[0].rx+1e-8);
+ assert(Math.abs(y-vt[0].y)+ry<=vt[0].ry+1e-8);
+ assert(z-rz>=vt[0].crownBase-1e-8&&z+rz<=vt[0].top_z+1e-8);
+}
+const winterTree=treeFaces({kind:'deciduous',x:1,y:2,radius:2,base_z:3,top_z:10},0,12);
+assert(winterTree.some(s=>s.kind==='tree-branch'));assert(!winterTree.some(s=>s.kind==='tree-lobe'));
+const summerTree=treeFaces({kind:'deciduous',x:1,y:2,radius:2,base_z:3,top_z:10},0,7);
+assert(summerTree.some(s=>s.kind==='tree-lobe'));
+const pine=treeFaces({kind:'evergreen',x:1,y:2,radius:2,base_z:3,top_z:10},0,12);
+assert(pine.some(s=>s.kind==='tree-lobe'&&s.evergreen));
+assert.match(projectedLobe([0,0,4],[2,1,3],p=>[p[0],p[1]]),/^M.* Q.* Z$/);
+assert.doesNotMatch(makeScene(treeScene,winter,75,1,'',{trees:true,top:true}),/NaN|Infinity/);
+assert.match(winterHTML,/data-tree-part="crown"/);assert.match(winterHTML,/data-tree-part="trunk"/);assert.match(winterHTML,/data-tree-part="footprint"/);
+assert.equal((makeScene(treeScene,winter,35,1,'',{trees:false}).match(/data-tree-part=/g)||[]).length,0);
+console.log('PASS natural crown envelopes, deterministic smooth projection, illustrated trunks, winter branches, conifers and no shading mutations');

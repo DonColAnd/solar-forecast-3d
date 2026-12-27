@@ -225,3 +225,15 @@ at any time. DSM-height markers
 remain distinct from vegetation candidates. The shapes are indicative;
 only the existing forecast horizon and confirmed obstacles determine module
 shading. Zoom out to inspect the surrounding terrain.
+
+
+### Natural tree visualization (Alpha 13)
+
+Soft, irregular foliage volumes replace wireframe crowns. Schematic trunks,
+branches and tapered evergreen foliage are rendered in the same rotating 3D
+coordinate system, with lighting appropriate to the view and sun position.
+A dashed ground footprint marks unconfirmed vegetation regions; group
+supports are symbolic and do not imply an observed tree count. Confirmed
+deciduous trees display branches in their configured leaf-off season.
+Candidate scans still represent the available summer height data. Neither
+the PV layout, the DSM rays, nor the forecast or shade values are changed.

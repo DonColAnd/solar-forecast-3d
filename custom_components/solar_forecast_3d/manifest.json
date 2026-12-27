@@ -1,7 +1,7 @@
 {
   "domain": "solar_forecast_3d",
   "name": "Solar Forecast 3D",
-  "version": "0.1.0-alpha.12",
+  "version": "0.1.0-alpha.13",
   "config_flow": true,
   "codeowners": [
     "@DonColAnd"
