@@ -149,3 +149,35 @@ The selectable SH8.0RT (not -20) preset uses [Sungrow's technical data](https://
 The raw physical hourly forecast, native HA Energy provider and existing sensor IDs remain compatible. Detailed mode additionally returns hourly DC delivered, voltage-window loss, current-limit loss, shared-startup loss, DC/auxiliary/conversion loss, AC clipping, and running fraction. The per-MPPT rows show maximum modeled Voc/Isc, unconstrained MPP voltage, active interval operating voltage average, full-hour mean current/DC energy, estimated bypass groups and limit diagnostics. String STC data and hour-specific values remain distinct. The independent geometrical DC reference is separate from constrained electrical loss; the unshaded AC counterfactual is computed using the **same inverter** and its own startup state. Voltage/current/startup losses are subsets of the existing electrical DC loss, not additional terms to count twice. No electrical limits are applied to legacy mode. Changing only electrical data reuses existing geometry cache; its activation uses a separate learning store and identity because the forecast physics changed. Deactivating it restores the prior legacy learning store rather than overwriting it. A disabled model uses the previous Alpha 8 physical identity so existing observations are not invalidated by merely installing the release.
 
 This model is an energy forecast, not an electrical engineering design approval. It does not generate wiring recommendations, change inverter controls, or guarantee safety. For short strings under partial shading or high temperatures, actual behavior requires the exact module datasheet, independent MPPT observations (voltage, current and reliable energy measurements), and sustained local forecast validation. Solar forecast values are evaluated against independent AC energy meters, with low-count/100 Wh resolution uncertainty explicitly considered. The model may over- or underestimate and is not a claim about a real private roof until measured validation.
+
+### Live Shadow dashboard (Alpha 10)
+
+Add a new Lovelace card in YAML (or choose **Solar Forecast 3D: Live Shadow**
+from the card picker). It is independent of Module Studio and read-only.
+
+```yaml
+type: custom:solar-forecast-3d-live-shadow
+title: Live Shadow · PV roof
+# Optional: select a specific Solar Forecast 3D entry by its entry ID.
+# entry_id: YOUR_ENTRY_ID
+```
+
+By default the card follows the actual solar position (updated every minute).
+Move the timeline to inspect the same civil day's shadow pattern in 5-minute
+steps; **Now** restores live mode. Rotate/zoom the building and select a
+module to inspect its estimated direct-beam obstruction and DSM coverage.
+The sun's azimuth uses true north, aligned to the projected building grid.
+Full building geometry uses official NRW LoD2 roof, wall and ground polygons;
+larger scenes are bounded. The surrounding mesh's roof shadows are an
+illustration of the building geometry, not a second PV yield model. The
+module's 27 cell-centred samples use the same stored horizon and confirmed
+obstructions as the existing forecast, including seasonal canopy transmission.
+Night and sun behind the module plane are shown separately; they are not
+treated as 100% obstruction. This is a geometric direct-light view, not a
+camera, cloud/irradiance nowcast or electrical mismatch display. Small
+objects and unknown vegetation cannot be reconstructed from a 1 m DSM.
+No changes are made to layouts, PV hardware, forecasts, Helios or EVCC.
+The visualization uses admin-only read endpoints and locally cached geometry.
+If LoD2 is unavailable, existing roof geometry or modules are shown without
+invented walls. The self-contained synthetic preview is in
+`demo/live-shadow.html`.

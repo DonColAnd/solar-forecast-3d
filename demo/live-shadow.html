@@ -1,0 +1,41 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Solar Forecast 3D – Live Shadow</title><style>body{margin:0;background:#111720;color:#e5e9f2;font:15px system-ui;--primary-text-color:#e5e9f2;--secondary-text-color:#a2abb9;--secondary-background-color:#202a38;--divider-color:#344252;--card-background-color:#172230}main{max-width:880px;margin:auto;padding:16px}ha-card{display:block}p{color:#a2abb9;font-size:13px}</style></head><body><main><p>Lokale Designvorschau · vollständig synthetisches Beispielhaus und Schattenwerte · keine Standortdaten.</p><solar-forecast-3d-live-shadow></solar-forecast-3d-live-shadow></main><script>window.addEventListener("error",e=>document.body.dataset.error=String(e.message));window.addEventListener("unhandledrejection",e=>document.body.dataset.error=String(e.reason));</script><script type="module">
+import '../custom_components/solar_forecast_3d/live-shadow.js';
+const faces=[];
+const face=(kind,points)=>faces.push({kind,points});
+function house(cx,cy,w,d,z,rise,base=0){
+ const l=cx-w/2,r=cx+w/2,s=cy-d/2,n=cy+d/2;
+ const a=[l,s,z],b=[r,s,z],c=[r,n,z],d0=[l,n,z],e=[l,cy,z+rise],f=[r,cy,z+rise];
+ face('roof',[a,b,f,e]);face('roof',[e,f,c,d0]);face('wall',[a,b,[r,s,base],[l,s,base]]);face('wall',[c,d0,[l,n,base],[r,n,base]]);face('wall',[a,e,d0,[l,n,base],[l,s,base]]);face('wall',[b,c,f,[r,s,base],[r,n,base]]);face('ground',[[l,s,base],[r,s,base],[r,n,base],[l,n,base]]);
+}
+house(0,0,11,8,5,3);house(-11,-9,7,5,6.6,2.1);house(13,9,7,6,4.4,1.8);
+const modules=[];for(let i=0;i<5;i++)for(let j=0;j<2;j++){const y=-1.05-j*1.65;modules.push({id:'S'+(1+i*2+j),x:-3.8+i*1.9,y,z:8-Math.abs(y)*.75+.12,tilt:36.86989765,azimuth:180,width:1.55,height:1.75,wp:450,mppt:1,string:'S',mode:'series'});}
+for(let i=0;i<5;i++)for(let j=0;j<2;j++){const y=1.05+j*1.65;modules.push({id:'N'+(1+i*2+j),x:-3.8+i*1.9,y,z:8-Math.abs(y)*.75+.12,tilt:36.86989765,azimuth:0,width:1.55,height:1.75,wp:450,mppt:2,string:'N',mode:'series'});}
+const scene={faces,bearing:0,layout:{modules,obstacles:[{id:'T1',kind:'deciduous',x:8,y:-7,radius:2.1,base_z:3.5,top_z:10.4,confirmed:true}]},timezone:'Europe/Berlin',source:'Synthetische LoD2-Beispielgeometrie'};
+const frames=Array.from({length:288},(_,i)=>{
+ const h=i/12, elev=40*Math.cos((h-12)/9*Math.PI/2)-11,az=180+(h-12)*14,daylight=elev>0;
+ return {time:new Date(Date.UTC(2026,11,27,0,i*5)-3600000).toISOString(),azimuth:((az%360)+360)%360,elevation:elev,daylight,modules:Object.fromEntries(modules.map((m,k)=>{
+ let count= Math.max(0,Math.min(27,Math.round((8.5-h+((k%5)-2)*.35)*5+((k<10&&k<4)?13:0))));let vals=Array.from({length:27},(_,j)=>j<count?0:(j<count+3&&k%2?40:100));
+ return [m.id,{samples:daylight?btoa(String.fromCharCode(...vals)):null,shade:daylight?100-vals.reduce((s,v)=>s+v,0)/27:null,front:daylight&&m.azimuth===180,coverage:1}];
+ }))};
+});
+const card=document.querySelector('solar-forecast-3d-live-shadow');const calls=[];
+card.setConfig({title:'Live Shadow · Dachanlage'});
+card.hass={callWS:async q=>{calls.push(q.type);if(q.type.endsWith('/entries'))return [{entry_id:'demo',name:'Beispiel · Dach',loaded:true}];if(q.type.endsWith('/shadow_scene'))return scene;if(q.type.endsWith('/shadow_day'))return {date:'2026-12-27',frames};if(q.type.endsWith('/shadow_now'))return frames[108];throw Error(q.type);}};
+const wait=()=>new Promise(r=>setTimeout(r,40));await wait();await wait();
+if(new URLSearchParams(location.search).has('test')){
+ const r=card.shadowRoot;
+ if(!card.follow||!r.querySelector('.scene')||!r.querySelector('.badge').textContent.includes('LIVE'))throw Error('Live default missing');
+ let before=r.querySelector('.scene').innerHTML;
+ r.getElementById('right').click();if(r.querySelector('.scene').innerHTML===before)throw Error('Rotation failed');
+ let time=r.getElementById('time');time.value=0;time.dispatchEvent(new Event('input'));time.dispatchEvent(new Event('change'));
+ if(card.follow||!r.querySelector('.badge').textContent.includes('Nacht'))throw Error('Night timeline failed');
+ time=r.getElementById('time');time.value=125;time.dispatchEvent(new Event('input'));time.dispatchEvent(new Event('change'));
+ if(card.follow||!r.querySelector('.badge').textContent.includes('ZEITVORSCHAU'))throw Error('Day timeline failed');
+ r.querySelector('[data-module]').click?.(); // SVG click may not be implemented
+ r.querySelector('[data-module]').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+ if(!card.selected||!r.querySelector('.detail'))throw Error('Module inspection failed');
+ r.getElementById('live').click();await wait();if(!card.follow||!r.querySelector('.badge').textContent.includes('LIVE'))throw Error('Return to live failed');
+ if(calls.some(t=>!['solar_forecast_3d/entries','solar_forecast_3d/shadow_scene','solar_forecast_3d/shadow_day','solar_forecast_3d/shadow_now'].includes(t)))throw Error('Unexpected non-read call');
+ document.body.dataset.test='pass';
+}
+</script></body></html>

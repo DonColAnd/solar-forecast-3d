@@ -138,6 +138,15 @@ async def test_module_studio_admin_ws_save_and_forecast(hass,enable_custom_integ
         ans=await ws('horizon',entry_id=entry.entry_id,module_id='M1');assert ans['success'] and ans['result']['sample_count']==27 and ans['result']['center_deg']==[0.]*len(az)
         await readonly.send_json_auto_id({'type':'solar_forecast_3d/horizon','entry_id':entry.entry_id,'module_id':'M1'});ans=await readonly.receive_json();assert not ans['success']
         ans=await ws('horizon',entry_id=entry.entry_id,module_id='missing');assert not ans['success']
+        with patch('custom_components.solar_forecast_3d.shadow_ws.fetch_scene',return_value={'faces':[],'source':'synthetic','truncated':False,'radius_m':42}) as scene:
+            for _ in range(2):
+                ans=await ws('shadow_scene',entry_id=entry.entry_id);assert ans['success'] and ans['result']['layout']['modules'][0]['id']=='M1'
+            assert scene.call_count==1
+            ans=await ws('shadow_day',entry_id=entry.entry_id);assert ans['success'] and len(ans['result']['frames']) in (276,288,300)
+            ans=await ws('shadow_now',entry_id=entry.entry_id);assert ans['success'] and set(ans['result']['modules'])=={'M1','M2'}
+            for command in ('shadow_scene','shadow_day','shadow_now'):
+                await readonly.send_json_auto_id({'type':'solar_forecast_3d/'+command,'entry_id':entry.entry_id});ans=await readonly.receive_json();assert not ans['success']
+            assert entry.options['module_layout']['mppt_count']==4
         invalid={**plan,'obstacles':[{'id':'O1','kind':'deciduous','confirmed':False}]}
         ans=await ws('save_layout',entry_id=entry.entry_id,layout=invalid,confirmed=True);assert not ans['success'] and not entry.options['module_layout']['obstacles']
 

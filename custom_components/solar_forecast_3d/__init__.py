@@ -6,15 +6,20 @@ async def async_setup(hass, config):
     from .const import DOMAIN
     from .ws import register
     from .vegetation_ws import register_vegetation
+    from .shadow_ws import register_shadow
     from homeassistant.components.http import StaticPathConfig
     from homeassistant.components.frontend import add_extra_js_url, DATA_EXTRA_MODULE_URL
     hass.data.setdefault(DOMAIN,{})
     register(hass)
     register_vegetation(hass)
+    register_shadow(hass)
     if getattr(hass,"http",None) is not None:
         url="/solar_forecast_3d/module-studio.js"
-        await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).parent/"module-studio.js"),False)])
-        if DATA_EXTRA_MODULE_URL in hass.data:add_extra_js_url(hass,url+"?v=0.1.0-alpha.9")
+        shadow_url="/solar_forecast_3d/live-shadow.js"
+        await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).parent/"module-studio.js"),False), StaticPathConfig(shadow_url,str(Path(__file__).parent/"live-shadow.js"),False)])
+        if DATA_EXTRA_MODULE_URL in hass.data:
+            add_extra_js_url(hass,url+"?v=0.1.0-alpha.10")
+            add_extra_js_url(hass,shadow_url+"?v=0.1.0-alpha.10")
     return True
 
 

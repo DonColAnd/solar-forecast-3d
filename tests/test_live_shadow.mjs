@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+globalThis.HTMLElement=class{};globalThis.customElements={get:()=>false,define:()=>{}};globalThis.window={};
+const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
+assert(Math.abs(sunVector(180,45)[1]+Math.SQRT1_2)<1e-10);
+const m={id:'M1',x:0,y:0,z:10,azimuth:180,tilt:30,width:1,height:2};
+const data=Buffer.from([...Array(18).fill(100),...Array(9).fill(0)]).toString('base64');
+const cells=panelCells(m,0,data);assert.equal(cells.length,27);assert.equal(cells.filter(c=>c.transmission===0).length,9);assert.equal(panelCells(m,0,null).length,0);
+assert.deepEqual(cells[0].points[0],panelPoint(m,0,-.5,-.5));
+const roof=[[-4,-3,10],[4,-3,10],[4,3,10],[-4,3,10]],caster=[[-1,-1,12],[1,-1,12],[1,1,12],[-1,1,12]];
+const shadow=shadowOnPlane(caster,roof,[0,0,1]);assert.equal(shadow.length,4);assert(shadow.every(p=>p[2]===10));assert.equal(shadowOnPlane(roof,caster,[0,0,1]).length,0);assert.equal(shadowOnPlane(caster,roof,[0,0,-1]).length,0);
+const scene={bearing:0,layout:{modules:[m],obstacles:[]},faces:[{kind:'roof',points:roof},{kind:'wall',points:[roof[0],roof[1],[4,-3,5],[-4,-3,5]]},{kind:'roof',points:caster}]};
+const f={azimuth:180,elevation:45,daylight:true,modules:{M1:{front:true,shade:33.33,samples:data}}};const html=makeScene(scene,f);assert.match(html,/Direktschatten/);assert.match(html,/clip-path=/);assert.notEqual(makeScene(scene,f,95),html);assert.doesNotMatch(makeScene(scene,{...f,daylight:false,modules:{M1:{samples:null,front:false,shade:null}}}),/33.3/);
+assert.equal(nearestFrame([{time:'2026-12-27T09:00Z'},{time:'2026-12-27T09:05Z'}],'2026-12-27T09:04Z'),1);
+console.log('PASS Live Shadow: solar bearing, 27 cells in model order, physical shadow direction, night and rotation');
