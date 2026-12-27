@@ -53,3 +53,14 @@ def test_citygml_roof_wall_ground_and_crs():
     assert [f["kind"] for f in faces]==["roof","wall","ground"]
     assert faces[0]["points"][0]==[-2.,-2.,50.]
     with pytest.raises(GeoDataError):parse_scene(io.BytesIO(doc.replace("25832","4326").encode()),SITE)
+
+
+def test_limiter_reports_opaque_recorded_ray_not_tree():
+    hh=Horizon(AZ,(45.,)*len(AZ),50,150,1.,limiting_distance_m=(20.,)*len(AZ))
+    rows=shadow_frames(SITE,layout(),{"M1":[hh]*27},pd.DatetimeIndex(["2026-12-27T11:00Z","2026-12-27T00:00Z"]),0)
+    a=rows[0]["modules"]["M1"]
+    assert a["front"] and a["shade"]==100
+    assert a["limiter"]["distance_m"]==20
+    assert a["limiter"]["horizon_deg"]==45
+    assert a["limiter"]["point"][2]==pytest.approx(70,abs=.5)
+    assert rows[1]["modules"]["M1"]["limiter"] is None

@@ -181,3 +181,25 @@ The visualization uses admin-only read endpoints and locally cached geometry.
 If LoD2 is unavailable, existing roof geometry or modules are shown without
 invented walls. The self-contained synthetic preview is in
 `demo/live-shadow.html`.
+
+### Combined Live Shadow (Alpha 11)
+
+Nearby arrays (site centres within 30 m, up to four entries) now share one
+3D scene by default. Local coordinates are translated into the same UTM
+metre grid and azimuths are aligned to its bearing; duplicate building faces
+are removed. Each array retains its own module IDs, panel orientation,
+horizon samples and confirmed obstacles. Independent installations further
+away are not merged. Set `combined: false` on a card to default to its
+individual configured `entry_id`.
+
+The timeline includes separate direct-light strips and summaries for each
+array. Cyan means transmitted direct light, orange indicates obstruction in
+heatmap mode; violet means that the sun is behind the panel plane; night
+and missing data are not interpreted as full shade. The overall shade
+percentage is area-weighted over the sun-facing panels only, **not an
+energy-loss percentage**. Use top view, heatmap/realistic toggle and DSM
+marker toggle as needed. Orange diamonds are representative recorded DSM
+limiting-ray points, not identified trees or exact object silhouettes.
+Click a shaded module to see the estimated obstacle distance/height angle
+when evidence exists. The physical generation forecast and installation
+configuration are not changed.

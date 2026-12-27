@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 globalThis.HTMLElement=class{};globalThis.customElements={get:()=>false,define:()=>{}};globalThis.window={};
-const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
+const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame,combineScenes,combineFrame,combineDays,nearbySites,shadeStats}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
 assert(Math.abs(sunVector(180,45)[1]+Math.SQRT1_2)<1e-10);
 const m={id:'M1',x:0,y:0,z:10,azimuth:180,tilt:30,width:1,height:2};
 const data=Buffer.from([...Array(18).fill(100),...Array(9).fill(0)]).toString('base64');
@@ -13,3 +13,18 @@ const scene={bearing:0,layout:{modules:[m],obstacles:[]},faces:[{kind:'roof',poi
 const f={azimuth:180,elevation:45,daylight:true,modules:{M1:{front:true,shade:33.33,samples:data}}};const html=makeScene(scene,f);assert.match(html,/Direktschatten/);assert.match(html,/clip-path=/);assert.notEqual(makeScene(scene,f,95),html);assert.doesNotMatch(makeScene(scene,{...f,daylight:false,modules:{M1:{samples:null,front:false,shade:null}}}),/33.3/);
 assert.equal(nearestFrame([{time:'2026-12-27T09:00Z'},{time:'2026-12-27T09:05Z'}],'2026-12-27T09:04Z'),1);
 console.log('PASS Live Shadow: solar bearing, 27 cells in model order, physical shadow direction, night and rotation');
+
+const one={id:'a',name:'Roof',scene:{...scene,origin:[100,200]}},two={id:'b',name:'Balcony',scene:{...scene,origin:[102,203],bearing:2}};
+const combined=combineScenes([one,two]);assert.equal(combined.layout.modules.length,2);assert.equal(combined.layout.modules[1].x,2);assert.equal(combined.layout.modules[1].y,3);assert.equal(combined.layout.modules[1].azimuth,182);
+assert.notEqual(combined.layout.modules[0].id,combined.layout.modules[1].id);
+assert.equal(combineScenes([one,{...two,scene:one.scene}]).faces.length,scene.faces.length);
+assert.throws(()=>combineScenes([one,{...two,scene:{...two.scene,origin:[900,900]}}]));
+const frame1={...f,time:'2026-12-27T09:00Z',modules:{M1:{...f.modules.M1,limiter:{point:[1,2,12],distance_m:5}}}},frame2={...frame1,modules:{M1:{...frame1.modules.M1,front:false}}};
+const joined=combineFrame([{id:'a',frame:frame1},{id:'b',frame:frame2}],combined);
+assert.deepEqual(joined.modules['b|M1'].limiter.point,[3,5,12]);
+assert.equal(shadeStats(combined.layout.modules,joined).front,1);assert.equal(shadeStats(combined.layout.modules,joined).rear,1);assert.equal(shadeStats(combined.layout.modules,joined).total,2);
+assert.equal(shadeStats(combined.layout.modules,joined).mean,33.33);
+assert.equal(combineDays([{id:'a',day:{frames:[frame1]}},{id:'b',day:{frames:[]}}],combined)[0].modules['b|M1'],undefined);
+assert.equal(nearbySites([{entry_id:'a',origin:[0,0]},{entry_id:'b',origin:[2,3]},{entry_id:'c',origin:[100,100]}],'a').length,2);
+assert.match(makeScene(combined,joined,35,1,'a|M1',{top:true,markers:true}),/DOM-Höhenpunkt/);
+console.log('PASS combined same-site geometry, duplicate module IDs, transformed marker, rear-facing denominator and separate location rejection');

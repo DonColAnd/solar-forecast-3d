@@ -18,8 +18,8 @@ async def async_setup(hass, config):
         shadow_url="/solar_forecast_3d/live-shadow.js"
         await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).parent/"module-studio.js"),False), StaticPathConfig(shadow_url,str(Path(__file__).parent/"live-shadow.js"),False)])
         if DATA_EXTRA_MODULE_URL in hass.data:
-            add_extra_js_url(hass,url+"?v=0.1.0-alpha.10")
-            add_extra_js_url(hass,shadow_url+"?v=0.1.0-alpha.10")
+            add_extra_js_url(hass,url+"?v=0.1.0-alpha.11")
+            add_extra_js_url(hass,shadow_url+"?v=0.1.0-alpha.11")
     return True
 
 

@@ -7,6 +7,7 @@ except ImportError:
     import voluptuous as vol
 from homeassistant.components import websocket_api
 from .ws import _get
+from .const import DOMAIN
 from .geo import projected_site, GeoDataError
 from .shadow_scene import fetch_scene, day_times, shadow_frames
 
@@ -18,13 +19,32 @@ def _coordinator(hass, entry_id):
     return c
 
 
+@websocket_api.websocket_command({"type":"solar_forecast_3d/shadow_sites"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def sites(hass,connection,msg):
+    # Only entries with calculated module horizons. Coordinates remain in HA
+    # and are provided solely to its authenticated admin dashboard.
+    result=[]
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        c=hass.data.get(DOMAIN,{}).get(entry.entry_id)
+        if c is None or c.layout is None or c.module_horizons is None:continue
+        try:
+            x,y,b=await hass.async_add_executor_job(projected_site,c.site)
+            result.append({"entry_id":entry.entry_id,"name":entry.title,"origin":[x,y],"bearing":b,
+                           "module_count":len(c.layout.modules)})
+        except (ValueError,TypeError):
+            continue
+    connection.send_result(msg["id"],result)
+
+
 @websocket_api.websocket_command({"type":"solar_forecast_3d/shadow_scene",vol.Required("entry_id"):str})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def scene(hass,connection,msg):
     try:
         c=_coordinator(hass,msg["entry_id"])
-        _,_,bearing=await hass.async_add_executor_job(projected_site,c.site)
+        x,y,bearing=await hass.async_add_executor_job(projected_site,c.site)
         if getattr(c,"shadow_scene_cache",None) is None:
             if getattr(c,"shadow_scene_loading",False):
                 raise ValueError("3D building model is loading; retry shortly.")
@@ -39,7 +59,7 @@ async def scene(hass,connection,msg):
             finally:
                 c.shadow_scene_loading=False
         connection.send_result(msg["id"],{**c.shadow_scene_cache,"bearing":bearing,
-              "layout":c.layout.geometry_json(),"timezone":hass.config.time_zone})
+              "layout":c.layout.geometry_json(),"timezone":hass.config.time_zone,"origin":[x,y]})
     except (ValueError,TypeError) as exc:
         connection.send_error(msg["id"],"scene_unavailable",str(exc))
 
@@ -75,5 +95,5 @@ async def live(hass,connection,msg):
 
 
 def register_shadow(hass):
-    for fn in (scene,day,live):
+    for fn in (sites,scene,day,live):
         websocket_api.async_register_command(hass,fn)

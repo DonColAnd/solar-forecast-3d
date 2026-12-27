@@ -151,8 +151,29 @@ def shadow_frames(site, layout, horizons, times, bearing):
         values=np.rint(np.clip(beam,0,1)*100).astype(np.uint8)
         shade=(1-beam.mean(axis=1))*100
         coverage=min(h.valid_fraction for h in hh)
+        # Representative *recorded* DSM limiting ray, only when it obstructs
+        # the sun. Never classify it as a building or tree. The 2° sampled
+        # ray may differ from the interpolated live sun direction.
+        indices=np.argmin(np.abs((np.asarray(hh[0].azimuth_degrees)[None,:]-azimuth[:,None]+180)%360-180),axis=1)
+        same_grid=all(tuple(h.azimuth_degrees)==tuple(hh[0].azimuth_degrees) for h in hh)
+        order=sorted(range(len(hh)),key=lambda i:float(np.linalg.norm(pts[i]-[m.x,m.y,m.z])))
+        dom=np.stack([h.angle_at(azimuth) for h in hh],axis=1)
         for i,row in enumerate(rows):
+            limiter=None
+            if daylight[i] and front[i] and same_grid and shade[i]>.01:
+                k=int(indices[i])
+                for j in order:
+                    h=hh[j]
+                    if elevation[i]>dom[i,j] or h.limiting_distance_m is None:continue
+                    d=float(h.limiting_distance_m[k]);angle=float(h.elevation_degrees[k])
+                    if d<=0 or angle<=elevation[i] or angle>=89.9:continue
+                    direction=math.radians(h.azimuth_degrees[k]+bearing)
+                    px,py,pz=pts[j]
+                    limiter={"point":[round(float(px+math.sin(direction)*d),3),round(float(py+math.cos(direction)*d),3),round(float(pz+math.tan(math.radians(angle))*d),3)],
+                             "distance_m":round(d,2),"horizon_deg":round(angle,2),"ray_azimuth":h.azimuth_degrees[k],
+                             "sample":j}
+                    break
             row["modules"][m.id]={"samples":base64.b64encode(values[i]).decode("ascii") if daylight[i] else None,
                 "shade":round(float(shade[i]),2) if daylight[i] else None,
-                "front":bool(front[i] and daylight[i]),"coverage":round(coverage,3)}
+                "front":bool(front[i] and daylight[i]),"coverage":round(coverage,3),"limiter":limiter}
     return rows
