@@ -1,6 +1,6 @@
 """Shared constants."""
 DOMAIN = "solar_forecast_3d"
-VERSION = "0.1.0a15"
+VERSION = "0.1.0a16"
 # Alpha10–15 do not change the physical production model underlying learning.
 PHYSICAL_LEARNING_VERSION = "0.1.0a9"
 PROVIDER = "Geobasis NRW DOM1"

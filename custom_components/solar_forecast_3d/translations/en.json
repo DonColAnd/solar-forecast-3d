@@ -73,10 +73,12 @@
           "energy_entity": "Actual AC production energy counter (Wh/kWh)",
           "irradiance_entity": "Optional horizontal global irradiance (W/m²)",
           "exclusion_entity": "Optional exclusion (on = exclude interval)",
-          "meter_quantum_wh": "Meter resolution (Wh)"
+          "meter_quantum_wh": "Meter resolution (Wh)",
+          "weather_comparison": "Parallel weather forecast experiment"
         },
         "data_description": {
-          "meter_quantum_wh": "Actual production meter increment. 100 Wh for 0.1 kWh increments, 1 Wh for 0.001 kWh increments. Leave 100 Wh if unknown."
+          "meter_quantum_wh": "Actual production meter increment. 100 Wh for 0.1 kWh increments, 1 Wh for 0.001 kWh increments. Leave 100 Wh if unknown.",
+          "weather_comparison": "Opt in to additional hourly coordinate requests to Open-Meteo for ICON-EU and ECMWF IFS; the default forecast is unchanged and the experiment uses the selected production meter for validation."
         }
       }
     },

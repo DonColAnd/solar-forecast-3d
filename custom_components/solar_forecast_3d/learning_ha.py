@@ -77,7 +77,7 @@ class ProductionLearning:
         # integration's physical forecast. Never blend ratios across versions.
         archived_options=dict(entry.options)
         if OPT_KEY in archived_options:
-            archived_options[OPT_KEY]={k:v for k,v in self.options.items() if k!="meter_quantum_wh"}
+            archived_options[OPT_KEY]={k:v for k,v in self.options.items() if k not in ("meter_quantum_wh","weather_comparison")}
         identity={"model":ARCHIVE_VERSION,"physical_version":PHYSICAL_LEARNING_VERSION if detailed else "0.1.0a8","horizon_model":HORIZON_MODEL,
                   "config":dict(entry.data),"options":archived_options}
         self.identity=sha256(json.dumps(identity,sort_keys=True,default=str).encode()).hexdigest()

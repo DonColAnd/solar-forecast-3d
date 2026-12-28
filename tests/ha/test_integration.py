@@ -407,3 +407,65 @@ async def test_nearby_independent_meter_learning_and_missing_peer(hass,enable_cu
     for entry in (a,b):
         assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_weather_comparison_opt_in_native_unchanged_and_failure(hass,enable_custom_integrations,fake_services,hass_ws_client,hass_read_only_access_token):
+    from custom_components.solar_forecast_3d.forecast import compute_forecast
+    old={k:v for k,v in ARRAY.items() if k not in ("location","confirm_panel_center")}
+    entry=MockConfigEntry(domain=DOMAIN,title="Comparison array",data={**old,**GENERIC},
+                          options={"production_learning":{"energy_entity":"sensor.real_ac_meter"}})
+    entry.add_to_hass(hass)
+    hass.states.async_set("sensor.real_ac_meter","1.0",{"device_class":"energy","state_class":"total_increasing","unit_of_measurement":"kWh"})
+    from custom_components.solar_forecast_3d.coordinator import download_weather
+    baseline_weather=download_weather.return_value
+    candidate_weather=baseline_weather.copy()
+    for field in ("direct_normal_irradiance","diffuse_radiation","shortwave_radiation"):
+        candidate_weather[field]*=.5
+    with patch("custom_components.solar_forecast_3d.weather_comparison_ha.download_comparison_weather",
+               return_value=(candidate_weather,datetime.now(timezone.utc).timestamp())) as fetch:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        c=hass.data[DOMAIN][entry.entry_id]
+        assert not c.comparison.enabled and fetch.call_count==0
+        raw=c.data.copy()
+        identity=c.learning.identity
+        flow=await hass.config_entries.options.async_init(entry.entry_id)
+        result=await hass.config_entries.options.async_configure(flow["flow_id"],{
+            "enabled":True,"energy_entity":"sensor.real_ac_meter","weather_comparison":True})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        c=hass.data[DOMAIN][entry.entry_id]
+        assert c.comparison.enabled and fetch.call_count==1
+        assert c.learning.identity==identity
+        assert c.data.equals(raw)
+        assert c.comparison.frame.equals(compute_forecast(c.site,c.array,c.horizon,candidate_weather))
+        assert not c.comparison.frame.wh.equals(raw.wh)
+        provider=await async_get_solar_forecast(hass,entry.entry_id)
+        assert provider["wh_hours"]=={ts.isoformat():round(float(row.wh)) for ts,row in raw.iterrows()}
+        assert c.learning.frame.learned_wh.equals(raw.wh)
+        client=await hass_ws_client();readonly=await hass_ws_client(access_token=hass_read_only_access_token)
+        cmd={"type":"solar_forecast_3d/weather_comparison","entry_id":entry.entry_id}
+        await readonly.send_json_auto_id(cmd);assert not (await readonly.receive_json())["success"]
+        await client.send_json_auto_id(cmd)
+        answer=await client.receive_json()
+        assert answer["success"] and answer["result"]["status"]["comparison_only"]
+        assert answer["result"]["forecast"] and answer["result"]["metrics"]["short_lead"]["hourly"] is None
+        assert c.comparison.status()["models"]==["dwd_icon_eu","ecmwf_ifs"]
+        sensor_ids=[s.entity_id for s in hass.states.async_all("sensor") if s.entity_id.startswith("sensor.comparison_array_")]
+        assert len(sensor_ids)==10 and len(set(sensor_ids))==10
+        assert any("experimental_weather_forecast_today" in s for s in sensor_ids)
+        assert any("experimental_weather_forecast_tomorrow" in s for s in sensor_ids)
+        archived=c.comparison.archive.pairs.copy()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        c=hass.data[DOMAIN][entry.entry_id]
+        assert all(c.comparison.archive.pairs[k]==v for k,v in archived.items())
+        fetch.side_effect=ValueError("missing model")
+        await c.async_refresh()
+        assert c.last_update_success and c.data.equals(raw)
+        assert c.comparison.frame is None and c.comparison.error=="comparison_unavailable"
+        assert c.comparison.archive.pairs
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

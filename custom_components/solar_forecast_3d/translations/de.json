@@ -73,10 +73,12 @@
           "energy_entity": "Tatsächlicher AC-Ertragszähler (Wh/kWh)",
           "irradiance_entity": "Optionale horizontale Globalstrahlung (W/m²)",
           "exclusion_entity": "Optionaler Ausschluss (ein = Intervall ignorieren)",
-          "meter_quantum_wh": "Zählerschritt (Wh)"
+          "meter_quantum_wh": "Zählerschritt (Wh)",
+          "weather_comparison": "Wettermodell-Vergleich (experimentell)"
         },
         "data_description": {
-          "meter_quantum_wh": "Tatsächliche Auflösung des Erzeugungszählers. 100 Wh bei 0,1 kWh Schritten, 1 Wh bei 0,001 kWh. Bei unbekannter Auflösung 100 Wh belassen."
+          "meter_quantum_wh": "Tatsächliche Auflösung des Erzeugungszählers. 100 Wh bei 0,1 kWh Schritten, 1 Wh bei 0,001 kWh. Bei unbekannter Auflösung 100 Wh belassen.",
+          "weather_comparison": "Optional: Standortkoordinaten zusätzlich stündlich bei Open-Meteo für ICON-EU und ECMWF IFS abrufen; unveränderte Standardprognose, Vergleich nur anhand des ausgewählten Produktionszählers."
         }
       }
     },

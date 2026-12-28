@@ -1,5 +1,6 @@
 """Refresh weather hourly; persist small static horizon locally."""
 from dataclasses import asdict
+from functools import partial
 from datetime import timedelta
 import logging
 
@@ -12,6 +13,7 @@ from .forecast import Array, compute_forecast, download_weather, dashboard_weath
 from .layout import Layout, geometry_horizons, HORIZON_MODEL, SAMPLES_PER_MODULE
 from .module_forecast import compute_layout_forecast
 from .learning_ha import ProductionLearning
+from .weather_comparison_ha import WeatherComparison
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +29,7 @@ class SolarCoordinator(DataUpdateCoordinator):
                            config.get("ac_limit_w"))
         self.layout = Layout.from_dict(entry.options["module_layout"]) if entry.options.get("module_layout") else None
         self.learning = ProductionLearning(hass, entry, self.site, self.array, self.layout)
+        self.comparison=WeatherComparison(hass,entry,self.learning)
         self.module_forecast = None
         self.module_horizons = None
         self.sky_cache = {}
@@ -56,6 +59,16 @@ class SolarCoordinator(DataUpdateCoordinator):
                 weather = await self.hass.async_add_executor_job(download_weather, self.site)
                 self.module_forecast = await self.hass.async_add_executor_job(compute_layout_forecast, self.site, self.layout, self.module_horizons, weather, self.array.ac_limit_w, self.array.derate, self.sky_cache)
                 await self.learning.async_prepare(self.module_forecast.aggregate, weather)
+                def candidate_compute(candidate_weather):
+                    # An unknown intervening hour can change detailed
+                    # inverter start/stop hysteresis. Never bridge that gap
+                    # as if the unknown weather were a continuous simulation.
+                    if self.layout.electrical is not None and any(
+                        gap.total_seconds()!=3600 for gap in candidate_weather.index[1:]-candidate_weather.index[:-1]):
+                        raise ValueError("Incomplete electrical comparison weather")
+                    return compute_layout_forecast(self.site,self.layout,self.module_horizons,
+                        candidate_weather,self.array.ac_limit_w,self.array.derate,self.sky_cache).aggregate
+                await self.comparison.async_prepare(self.module_forecast.aggregate,candidate_compute)
                 self.shadow_weather = dashboard_weather(weather)
                 return self.module_forecast.aggregate
             if self.horizon is None:
@@ -73,6 +86,7 @@ class SolarCoordinator(DataUpdateCoordinator):
             physical = await self.hass.async_add_executor_job(
                 compute_forecast, self.site, self.array, self.horizon, weather)
             await self.learning.async_prepare(physical, weather)
+            await self.comparison.async_prepare(physical,partial(compute_forecast,self.site,self.array,self.horizon))
             return physical
         except Exception as exc:
             # Do not publish an unshaded fallback as if it were the real forecast.

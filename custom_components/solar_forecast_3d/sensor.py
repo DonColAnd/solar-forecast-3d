@@ -18,6 +18,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
         SolarSensor(coordinator, entry, "loss_today", "Shading loss today", "energy"),
         SolarSensor(coordinator, entry, "power_now", "Forecast power current hour", "power"),
     ])
+    if coordinator.comparison.enabled:
+        async_add_entities([
+            ComparisonSensor(coordinator,entry,"today","Experimental weather forecast today"),
+            ComparisonSensor(coordinator,entry,"tomorrow","Experimental weather forecast tomorrow"),
+        ])
     if coordinator.learning.enabled:
         async_add_entities([
             LearnedSensor(coordinator,entry,"today","Learned forecast today"),
@@ -104,3 +109,16 @@ class LearningStatus(CoordinatorEntity,SensorEntity):
     @property
     def extra_state_attributes(self):
         return self.coordinator.learning.status()
+
+
+class ComparisonSensor(SolarSensor):
+    """Separate experiment; never registered as an Energy forecast provider."""
+    def __init__(self,coordinator,entry,key,name):
+        super().__init__(coordinator,entry,key,name,"energy")
+        self._attr_unique_id=f"{entry.entry_id}_weather_comparison_{key}"
+    @property
+    def native_value(self):
+        return self.coordinator.comparison.total(self._key=="tomorrow")
+    @property
+    def extra_state_attributes(self):
+        return self.coordinator.comparison.status()

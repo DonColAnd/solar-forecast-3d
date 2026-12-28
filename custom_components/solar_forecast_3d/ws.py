@@ -159,5 +159,21 @@ def learning(hass,connection,msg):
     except ValueError as exc:connection.send_error(msg["id"],"invalid_entry",str(exc))
 
 
+@websocket_api.websocket_command({"type":"solar_forecast_3d/weather_comparison",vol.Required("entry_id"):str})
+@websocket_api.require_admin
+def weather_comparison(hass,connection,msg):
+    try:
+        _,c=_get(hass,msg["entry_id"])
+        if c is None:raise ValueError("Integration not loaded")
+        experiment=c.comparison
+        frame=experiment.frame
+        connection.send_result(msg["id"],{"status":experiment.status(),
+            "metrics":experiment.metrics,
+            "forecast":[{"time":t.isoformat(),"candidate_wh":float(row.wh),
+                         "baseline_wh":float(c.data.loc[t,"wh"]) if t in c.data.index else None}
+                        for t,row in frame.iterrows()] if frame is not None and c.last_update_success else []})
+    except ValueError as exc:connection.send_error(msg["id"],"invalid_entry",str(exc))
+
+
 def register(hass):
-    for fn in (entries,site,roofs,aerial,forecast,horizon,save_layout,clear_layout,learning):websocket_api.async_register_command(hass,fn)
+    for fn in (entries,site,roofs,aerial,forecast,horizon,save_layout,clear_layout,learning,weather_comparison):websocket_api.async_register_command(hass,fn)

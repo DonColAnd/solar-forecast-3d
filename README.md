@@ -273,3 +273,12 @@ common weather/system residual. Weather adjustments are bounded and
 low-confidence, not proof of clouds; local and weather factors are never
 stacked. Raw forecasts and the Home Assistant Energy provider are unchanged.
 See [production learning](docs/production-learning.md#alpha-15-common-weather-residual-versus-directional-residual).
+
+### Alpha 16: experimental parallel weather model
+
+Opt-in production learning can also run a separate 50/50 ICON-EU + ECMWF
+IFS comparison against the native best_match forecast. Both use the same
+physical PV geometry and electrical simulation, and are archived before
+independent meter observations. Short-lead and day-ahead matched error
+metrics never substitute missing data; the existing forecast provider
+remains unchanged. [Setup and evaluation details](docs/weather-comparison.md).
