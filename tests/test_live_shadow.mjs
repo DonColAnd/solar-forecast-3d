@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 globalThis.HTMLElement=class{};globalThis.customElements={get:()=>false,define:()=>{}};globalThis.window={};
-const {sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame,combineScenes,combineFrame,combineDays,nearbySites,shadeStats,vegetationTrees,treeFaces,projectedLobe}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
+const {weatherAt,planeLight,contrastAt,sunVector,panelCells,panelPoint,shadowOnPlane,makeScene,nearestFrame,combineScenes,combineFrame,combineDays,nearbySites,shadeStats,vegetationTrees,treeFaces,projectedLobe}=await import('data:text/javascript;base64,'+(await readFile(new URL('../custom_components/solar_forecast_3d/live-shadow.js',import.meta.url))).toString('base64'));
 assert(Math.abs(sunVector(180,45)[1]+Math.SQRT1_2)<1e-10);
 const m={id:'M1',x:0,y:0,z:10,azimuth:180,tilt:30,width:1,height:2};
 const data=Buffer.from([...Array(18).fill(100),...Array(9).fill(0)]).toString('base64');
@@ -10,7 +10,7 @@ assert.deepEqual(cells[0].points[0],panelPoint(m,0,-.5,-.5));
 const roof=[[-4,-3,10],[4,-3,10],[4,3,10],[-4,3,10]],caster=[[-1,-1,12],[1,-1,12],[1,1,12],[-1,1,12]];
 const shadow=shadowOnPlane(caster,roof,[0,0,1]);assert.equal(shadow.length,4);assert(shadow.every(p=>p[2]===10));assert.equal(shadowOnPlane(roof,caster,[0,0,1]).length,0);assert.equal(shadowOnPlane(caster,roof,[0,0,-1]).length,0);
 const scene={bearing:0,layout:{modules:[m],obstacles:[]},faces:[{kind:'roof',points:roof},{kind:'wall',points:[roof[0],roof[1],[4,-3,5],[-4,-3,5]]},{kind:'roof',points:caster}]};
-const f={azimuth:180,elevation:45,daylight:true,modules:{M1:{front:true,shade:33.33,samples:data}}};const html=makeScene(scene,f);assert.match(html,/Direktschatten/);assert.match(html,/clip-path=/);assert.notEqual(makeScene(scene,f,95),html);assert.doesNotMatch(makeScene(scene,{...f,daylight:false,modules:{M1:{samples:null,front:false,shade:null}}}),/33.3/);
+const f={azimuth:180,elevation:45,daylight:true,modules:{M1:{front:true,shade:33.33,samples:data}}};const html=makeScene(scene,f);assert.match(html,/Direktschatten/);assert.match(html,/clip-path=/);assert.notEqual(makeScene(scene,f,95),html);assert.doesNotMatch(makeScene(scene,{...f,daylight:false,modules:{M1:{samples:null,front:false,shade:null}}}),/\d+(?:\.\d+)? % Direktschatten/);
 assert.equal(nearestFrame([{time:'2026-12-27T09:00Z'},{time:'2026-12-27T09:05Z'}],'2026-12-27T09:04Z'),1);
 console.log('PASS Live Shadow: solar bearing, 27 cells in model order, physical shadow direction, night and rotation');
 
@@ -63,3 +63,19 @@ assert.doesNotMatch(makeScene(treeScene,winter,75,1,'',{trees:true,top:true}),/N
 assert.match(winterHTML,/data-tree-part="crown"/);assert.match(winterHTML,/data-tree-part="trunk"/);assert.match(winterHTML,/data-tree-part="footprint"/);
 assert.equal((makeScene(treeScene,winter,35,1,'',{trees:false}).match(/data-tree-part=/g)||[]).length,0);
 console.log('PASS natural crown envelopes, deterministic smooth projection, illustrated trunks, winter branches, conifers and no shading mutations');
+
+const hours=new Map([[0,{cloud:20,dni:100,dhi:50}],[3600000,{cloud:80,dni:800,dhi:100}]]);
+assert.deepEqual(weatherAt('1970-01-01T00:30Z',hours),{cloud:50,dni:800,dhi:100});
+assert.equal(weatherAt('1970-01-01T00:00Z',hours).dni,800);
+assert.equal(weatherAt('1970-01-01T01:01Z',hours).dni,null);
+const clear={...f,elevation:60,sky:{cloud:0,dni:800,dhi:100}};
+const diffuse={...clear,sky:{cloud:100,dni:0,dhi:200}};
+assert(Math.abs(planeLight([m],clear).blocked-266.64)<1e-6);
+assert.equal(planeLight([m],diffuse).blocked,0);
+assert.equal(contrastAt(diffuse,[0,0,1]),0);
+assert.equal(planeLight([m],f),null);
+assert.equal(contrastAt(f,[0,0,1]),1);
+assert.deepEqual(planeLight([m],{...clear,sky:{...clear.sky,cloud:100}}),planeLight([m],clear));
+const track=combineDays([{id:'a',day:{frames:[{time:'1',changes:f.modules},{time:'2',changes:{}},{time:'3',changes:{M1:{shade:80}}}]}}],combined);
+assert.deepEqual(track.map(row=>row.modules['a|M1'].shade),[33.33,33.33,80]);
+console.log('PASS minute deltas, weather alignment, diffuse sky, and plane irradiance');

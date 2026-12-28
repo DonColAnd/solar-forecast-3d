@@ -20,7 +20,7 @@ import pvlib
 from .geo import GeoDataError, projected_site
 from .layout import sample_points
 from .roofs import BoundedXML, GML, MAX_TILE_BYTES, tile_urls
-from .shading import beam_transmission
+from .shading import solar_disc_transmission
 
 SCENE_RADIUS = 42.
 MAX_FACES = 550
@@ -118,11 +118,11 @@ def fetch_scene(site):
             "source":"NRW LoD2 (amtliche Dach-, Wand- und Grundflächen)"}
 
 
-def day_times(local_day, tz):
-    """5-minute timeline over the actual civil day (23/24/25 h on DST)."""
+def day_times(local_day, tz, step=STEP_MINUTES):
+    """Timeline over the actual civil day (23/24/25 h on DST)."""
     start=datetime.combine(local_day,time.min,tzinfo=ZoneInfo(tz)).astimezone(timezone.utc)
     end=datetime.combine(local_day+timedelta(days=1),time.min,tzinfo=ZoneInfo(tz)).astimezone(timezone.utc)
-    return pd.date_range(start,end,freq=f"{STEP_MINUTES}min",inclusive="left")
+    return pd.date_range(start,end,freq=f"{step}min",inclusive="left")
 
 
 def shadow_frames(site, layout, horizons, times, bearing):
@@ -138,14 +138,14 @@ def shadow_frames(site, layout, horizons, times, bearing):
     azimuth=pos["azimuth"].to_numpy()
     daylight=elevation>0
     months=times.month.to_numpy()
-    rows=[{"time":t.isoformat(),"azimuth":round(float(a),3),"elevation":round(float(e),3),
+    rows=[{"time":t.isoformat(),"azimuth":round(float(a),6),"elevation":round(float(e),6),
            "daylight":bool(up),"modules":{}} for t,a,e,up in zip(times,azimuth,elevation,daylight)]
     for m in layout.modules:
         hh=horizons.get(m.id)
         if not hh or len(hh) not in (9,27):
             continue
         pts=sample_points(m,bearing,len(hh)//3).reshape(-1,3)
-        beam=np.stack([beam_transmission(h,elevation,azimuth,months,point=p,
+        beam=np.stack([solar_disc_transmission(h,elevation,azimuth,months,point=p,
                     obstacles=layout.obstacles,bearing=bearing) for h,p in zip(hh,pts)],axis=1)
         front=pvlib.irradiance.aoi_projection(m.tilt,m.azimuth,90-elevation,azimuth)>0
         values=np.rint(np.clip(beam,0,1)*100).astype(np.uint8)
@@ -176,4 +176,15 @@ def shadow_frames(site, layout, horizons, times, bearing):
             row["modules"][m.id]={"samples":base64.b64encode(values[i]).decode("ascii") if daylight[i] else None,
                 "shade":round(float(shade[i]),2) if daylight[i] else None,
                 "front":bool(front[i] and daylight[i]),"coverage":round(coverage,3),"limiter":limiter}
+    return rows
+
+
+def minute_track(site, layout, horizons, date, tz, bearing):
+    """Transmit only module changes. Every row still has its exact sun position."""
+    rows = shadow_frames(site, layout, horizons, day_times(date, tz, 1), bearing)
+    previous = {}
+    for row in rows:
+        current = row.pop("modules")
+        row["changes"] = {k: v for k, v in current.items() if previous.get(k) != v}
+        previous = current
     return rows

@@ -15,7 +15,7 @@ from .forecast import WEATHER_FIELDS
 from .layout import Module,Layout,sample_points
 from .geo import Site,projected_site
 from .electrical import ElectricalSimulator,block_mpp,string_summary
-from .shading import sky_view_factor,beam_transmission,split_geometric_loss
+from .shading import sky_view_factor,solar_disc_transmission,split_geometric_loss
 
 @dataclass
 class ModuleForecast:
@@ -129,7 +129,7 @@ def compute_layout_forecast(site:Site,layout:Layout,horizons,weather:pd.DataFram
         if len(hh) not in (9,27):raise ValueError("Invalid module horizon sample count")
         points_per_group=len(hh)//3
         points=sample_points(m,bearing,points_per_group).reshape(-1,3) if layout.obstacles else [None]*len(hh)
-        sun=np.stack([beam_transmission(h,elev,az,months,point=p,obstacles=layout.obstacles,bearing=bearing)
+        sun=np.stack([solar_disc_transmission(h,elev,az,months,point=p,obstacles=layout.obstacles,bearing=bearing)
                       for h,p in zip(hh,points)],axis=1).reshape(-1,3,points_per_group)
         ratio=sun.mean(axis=2);shade=1-sun.mean(axis=(1,2));shades[m.id]=np.where(up,shade,np.nan)
         # One sky factor per sample per relevant calendar month, then equal-area

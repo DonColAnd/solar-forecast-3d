@@ -28,7 +28,7 @@ ARRAY = {"name": "Generic test array", "location": GENERIC, "confirm_panel_cente
 def fake_services():
     end = pd.Timestamp(datetime.now(timezone.utc)).floor("h")
     index = pd.date_range(end - pd.Timedelta(hours=1), periods=48, freq="h")
-    weather = pd.DataFrame({"direct_normal_irradiance": 500., "diffuse_radiation": 100., "shortwave_radiation": 400., "temperature_2m": 5.}, index=index)
+    weather = pd.DataFrame({"direct_normal_irradiance": 500., "diffuse_radiation": 100., "shortwave_radiation": 400., "temperature_2m": 5., "cloud_cover": 64.}, index=index)
     horizon = Horizon(tuple(range(0, 360, 10)), (10.,) * 36, 50., 150, 1.)
     with patch("custom_components.solar_forecast_3d.coordinator.build_horizon", return_value=horizon), patch("custom_components.solar_forecast_3d.coordinator.download_weather", return_value=weather):
         yield
@@ -145,6 +145,10 @@ async def test_module_studio_admin_ws_save_and_forecast(hass,enable_custom_integ
             assert scene.call_count==1
             ans=await ws('shadow_day',entry_id=entry.entry_id);assert ans['success'] and len(ans['result']['frames']) in (276,288,300)
             ans=await ws('shadow_now',entry_id=entry.entry_id);assert ans['success'] and set(ans['result']['modules'])=={'M1','M2'}
+            assert ans["result"]["weather"][0]["cloud"] == 64
+            ans = await ws("shadow_day", entry_id=entry.entry_id, minutes=True)
+            assert ans["success"] and len(ans["result"]["frames"]) in (1380,1440,1500)
+            assert set(ans["result"]["frames"][0]["changes"]) == {"M1","M2"}
             await readonly.send_json_auto_id({'type':'solar_forecast_3d/shadow_sites'});ans=await readonly.receive_json();assert not ans['success']
             for command in ('shadow_scene','shadow_day','shadow_now'):
                 await readonly.send_json_auto_id({'type':'solar_forecast_3d/'+command,'entry_id':entry.entry_id});ans=await readonly.receive_json();assert not ans['success']

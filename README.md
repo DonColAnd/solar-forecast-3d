@@ -237,3 +237,28 @@ supports are symbolic and do not imply an observed tree count. Confirmed
 deciduous trees display branches in their configured leaf-off season.
 Candidate scans still represent the available summer height data. Neither
 the PV layout, the DSM rays, nor the forecast or shade values are changed.
+
+### Sun, clouds and shade (Alpha 14)
+
+The Live Shadow card requests one-minute geometry over the local civil day.
+The existing five-minute websocket format remains available. Minute frames
+send changes relative to the preceding frame. Select a module to isolate its
+irradiance curve and shade band, or select it again to return to the array.
+The dotted arc shows solar directions. The time slider controls the scene.
+
+- The module model samples a finite solar disc with 12 rays per observer.
+  Both the minute view and the electrical model use this same transmission
+  function. Electrical energy estimates retain their five-minute quadrature.
+  The original DSM resolution, horizon spacing and survey date still limit
+  accuracy. The mesh projects contextual shadows from loaded buildings and
+  confirmed cylindrical obstacles, with seasonal canopy transmission. Tree
+  candidates remain visual only. Hiding trees does not remove their shade.
+- Open-Meteo cloud cover is interpolated between hourly point values. The
+  separate irradiance inputs are preceding-hour means. The card projects
+  all-sky DNI onto each panel and area-averages the remaining and blocked
+  direct flux in W/m². The orange portion is blocked direct flux, not AC
+  production loss. Cloud cover is never applied as a second derating factor.
+  Diffuse horizontal irradiance softens the scene contrast. The heatmap
+  stays geometric. Missing weather leaves a geometric view with gaps.
+- Forecast weather cannot locate individual moving cloud shadows. The
+  minute slider resolves solar motion, not sub-hourly weather observations.

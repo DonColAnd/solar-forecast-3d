@@ -37,3 +37,13 @@ def test_missing_weather_rejected():
     w["temperature_2m"] = float("nan")
     with pytest.raises(ValueError):
         compute_forecast(SITE, ARRAY, profile(0), w)
+
+
+def test_clouds_optional_and_no_double_attenuation():
+    from custom_components.solar_forecast_3d.forecast import dashboard_weather
+    w = weather("12")
+    base = compute_forecast(SITE, ARRAY, profile(0), w)
+    for value, expected in [(None,None),(101,None),(0,0),(100,100)]:
+        w["cloud_cover"] = value
+        assert dashboard_weather(w)[0]["cloud"] == expected
+        pd.testing.assert_frame_equal(compute_forecast(SITE, ARRAY, profile(0), w), base)

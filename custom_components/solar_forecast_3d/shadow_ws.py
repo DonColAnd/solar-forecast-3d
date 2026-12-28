@@ -9,7 +9,7 @@ from homeassistant.components import websocket_api
 from .ws import _get
 from .const import DOMAIN
 from .geo import projected_site, GeoDataError
-from .shadow_scene import fetch_scene, day_times, shadow_frames
+from .shadow_scene import fetch_scene, day_times, shadow_frames, minute_track
 
 
 def _coordinator(hass, entry_id):
@@ -64,7 +64,7 @@ async def scene(hass,connection,msg):
         connection.send_error(msg["id"],"scene_unavailable",str(exc))
 
 
-@websocket_api.websocket_command({"type":"solar_forecast_3d/shadow_day",vol.Required("entry_id"):str})
+@websocket_api.websocket_command({"type":"solar_forecast_3d/shadow_day",vol.Optional("minutes", default=False):bool,vol.Required("entry_id"):str})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def day(hass,connection,msg):
@@ -72,6 +72,15 @@ async def day(hass,connection,msg):
         c=_coordinator(hass,msg["entry_id"])
         tz=hass.config.time_zone
         date=datetime.now(ZoneInfo(tz)).date()
+        if msg.get("minutes"):
+            cache = getattr(c, "minute_cache", None)
+            if not cache or cache[0] != date:
+                _, _, bearing = await hass.async_add_executor_job(projected_site, c.site)
+                rows = await hass.async_add_executor_job(
+                    minute_track, c.site, c.layout, c.module_horizons, date, tz, bearing)
+                cache = c.minute_cache = (date, rows)
+            connection.send_result(msg["id"], {"date": date.isoformat(), "frames": cache[1]})
+            return
         if getattr(c,"shadow_day_cache",None) is None or c.shadow_day_cache[0]!=date:
             _,_,bearing=await hass.async_add_executor_job(projected_site,c.site)
             rows=await hass.async_add_executor_job(shadow_frames,c.site,c.layout,c.module_horizons,day_times(date,tz),bearing)
@@ -89,6 +98,7 @@ async def live(hass,connection,msg):
         c=_coordinator(hass,msg["entry_id"])
         _,_,bearing=await hass.async_add_executor_job(projected_site,c.site)
         rows=await hass.async_add_executor_job(shadow_frames,c.site,c.layout,c.module_horizons,[datetime.now(timezone.utc)],bearing)
+        rows[0]["weather"] = getattr(c, "shadow_weather", []) if getattr(c, "last_update_success", True) else []
         connection.send_result(msg["id"],rows[0])
     except (ValueError,TypeError) as exc:
         connection.send_error(msg["id"],"shadow_unavailable",str(exc))

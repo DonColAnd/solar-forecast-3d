@@ -81,3 +81,21 @@ def split_geometric_loss(total, beam_missing, sky_missing):
     light=beam_missing+sky_missing
     direct=np.divide(total*beam_missing,light,out=np.zeros_like(total),where=light>0)
     return direct,np.where(light>0,np.maximum(0,total-direct),0.)
+
+
+def solar_disc_transmission(horizon, elevation, azimuth, months, **kwargs):
+    """Integrate a uniform solar disc with two equal-area annuli.
+
+    Use symmetric pairs so a straight edge bisecting the disc gives 50%.
+    Normalize to the visible disc at sunrise/set so the horizon at zero
+    does not attenuate the weather provider's irradiance a second time.
+    """
+    e = np.asarray(elevation, dtype=float)
+    a = np.asarray(azimuth, dtype=float)
+    # Tangent-plane approximation for NRW solar elevations.
+    theta = np.arange(12) * np.pi / 6 + np.pi / 12
+    radius = .2666 * np.sqrt(np.where(np.arange(12) % 2, .75, .25))
+    el = e[..., None] + radius * np.sin(theta)
+    az = a[..., None] + radius * np.cos(theta) / np.maximum(.01, np.cos(np.radians(e[..., None])))
+    rays = beam_transmission(horizon, el, az, np.asarray(months)[..., None], **kwargs)
+    return np.where(e > 0, rays.sum(axis=-1) / np.maximum(1, (el > 0).sum(axis=-1)), 0.)

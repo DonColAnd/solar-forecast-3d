@@ -8,7 +8,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import DOMAIN
 from .geo import Horizon, Site, build_horizon
-from .forecast import Array, compute_forecast, download_weather
+from .forecast import Array, compute_forecast, download_weather, dashboard_weather
 from .layout import Layout, geometry_horizons, HORIZON_MODEL, SAMPLES_PER_MODULE
 from .module_forecast import compute_layout_forecast
 from .learning_ha import ProductionLearning
@@ -56,6 +56,7 @@ class SolarCoordinator(DataUpdateCoordinator):
                 weather = await self.hass.async_add_executor_job(download_weather, self.site)
                 self.module_forecast = await self.hass.async_add_executor_job(compute_layout_forecast, self.site, self.layout, self.module_horizons, weather, self.array.ac_limit_w, self.array.derate, self.sky_cache)
                 await self.learning.async_prepare(self.module_forecast.aggregate, weather)
+                self.shadow_weather = dashboard_weather(weather)
                 return self.module_forecast.aggregate
             if self.horizon is None:
                 saved = await self.store.async_load()

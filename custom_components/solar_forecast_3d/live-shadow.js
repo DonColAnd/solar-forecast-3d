@@ -33,7 +33,13 @@ export function combineFrame(items,scene){
  return {...base,modules};
 }
 export function combineDays(items,scene){
- const by=items.map(x=>({id:x.id,rows:new Map(x.day.frames.map(f=>[f.time,f]))}));
+ const by=items.map(x=>{
+  let modules={};
+  return {id:x.id,rows:new Map(x.day.frames.map(f=>{
+   if(f.changes)modules={...modules,...f.changes};
+   return [f.time,f.changes?{...f,modules}:f];
+  }))};
+ });
  return items[0].day.frames.map(f=>combineFrame(by.map(x=>({id:x.id,frame:x.rows.get(f.time)})),scene));
 }
 export function shadeStats(modules,frame){
@@ -81,11 +87,11 @@ export function shadowOnPlane(source,target,sun){
 }
 const poly=(points,project)=>points.map(p=>project(p).map(v=>v.toFixed(2)).join(',')).join(' ');
 const finitePoint=p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite);
-function faceColor(kind,night,points,sun){
+function faceColor(kind,night,points,sun,strength){
  if(night)return kind==='wall'?'#394856':kind==='ground'?'#1e2b35':'#48515b';
  if(kind==='ground')return '#6d806b';
- if(kind==='wall'){const n=normalOf(points)||[0,0,0];return 'hsl(35 13% '+(54+Math.abs(dot(n,sun))*19)+'%)';}
- const n=normalOf(points)||[0,0,1];return 'hsl(211 13% '+(31+Math.max(0,dot(n,sun))*21)+'%)';
+ if(kind==='wall'){const n=normalOf(points)||[0,0,0];return 'hsl(35 13% '+(54+Math.abs(dot(n,sun))*19*strength)+'%)';}
+ const n=normalOf(points)||[0,0,1];return 'hsl(211 13% '+(31+Math.max(0,dot(n,sun))*21*strength)+'%)';
 }
 function cellColor(t,front,night,heatmap=true){
  if(night)return '#28394a';if(!front)return '#4a4659';
@@ -225,7 +231,41 @@ export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
  const trees=allTrees.flatMap(o=>treeFaces(o,groundZ,month));
  const faces=[...near,...obstacles,...trees,...free];
  faces.sort((a,b)=>depth(b.points)-depth(a.points)||((a.kind==='module')?1:0)-((b.kind==='module')?1:0));
- const caster=[...near.filter(f=>f.kind!=='ground'),...obstacles.filter(f=>!f.canopy)];
+ // Cast from the entire loaded mesh. A low winter sun can project a
+ // building outside the visible radius onto the array's roof.
+ const caster=[...source.filter(f=>f.kind!=='ground'),...obstacles];
+ const crowns=approved.filter(o=>o.kind!=='solid').map(o=>{
+  const start=o.leaf_start_month??5,end=o.leaf_end_month??10;
+  const leaf=start<=end?month>=start&&month<=end:month>=start||month<=end;
+  const transmission=o.kind==='evergreen'||leaf?o.leaf_on_transmission:o.leaf_off_transmission;
+  return {faces:obstacleFaces(o),opacity:clamp(1-(transmission??1),0,1)};
+ });
+ const bounds=pts=>[0,1,2].map(k=>[Math.min(...pts.map(p=>p[k])),Math.max(...pts.map(p=>p[k]))]);
+ const boxes=new Map(caster.map(g=>[g,bounds(g.points)]));
+ function shadows(points,id,receiver){
+  if(night)return '';
+  const normal=normalOf(points);
+  if(!normal||dot(normal,sun)<=1e-4)return '';
+  const strength=contrastAt(frame,normal);
+  if(strength<=0)return '';
+  const box=bounds(points);
+  // Intersect intervals of possible travel along the solar ray.
+  const reaches=g=>{
+   if(g===receiver)return false;
+   const b=boxes.get(g);let lo=0,hi=Infinity;
+   for(let k=0;k<3;k++){
+    const a=b[k][0]-box[k][1],z=b[k][1]-box[k][0],v=sun[k];
+    if(Math.abs(v)<1e-9){if(a>0||z<0)return false;continue;}
+    lo=Math.max(lo,(v>0?a:z)/v);hi=Math.min(hi,(v>0?z:a)/v);
+    if(hi<lo)return false;
+   }
+   return true;
+  };
+  const mask=faces=>faces.map(g=>shadowOnPlane(g.points,points,sun)).filter(p=>p.length>=3)
+   .map(p=>'<polygon points="'+poly(p,project)+'"/>').join('');
+  const layers=mask(caster.filter(reaches))+crowns.map(c=>'<g opacity="'+c.opacity+'">'+mask(c.faces)+'</g>').join('');
+  return '<g fill="#071326" clip-path="url(#'+id+')" opacity="'+(.69*strength).toFixed(3)+'">'+layers+'</g>';
+ }
  const scenePrefix='shadow-';
  const defs=roofs.map((f,i)=>'<clipPath id="'+scenePrefix+i+'"><polygon points="'+poly(f.points,project)+'"/></clipPath>').join('')+'<clipPath id="shadow-ground"><polygon points="'+poly(base,project)+'"/></clipPath>';
  const palette=night?[['#536f55','#304d3f','#1f3a32'],['#638264','#3c5a48','#284336'],['#73906b','#48664e','#2c4635']]:[['#94b576','#507e49','#2d573b'],['#a3c68a','#628d52','#38683e'],['#b4cf91','#789e5c','#467345']];
@@ -238,8 +278,9 @@ export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
   const coords=poly(f.points,project);
   if(f.kind==='module'){
    const a=frame?.modules?.[f.m.id],cells=panelCells(f.m,bearing,a?.samples);
+   const strength=contrastAt(frame,sunVector(f.m.azimuth-bearing,90-f.m.tilt));
    const title=(f.m.groupName?f.m.groupName+' · ':'')+(f.m.label||f.m.id)+' · '+(!frame?'keine Daten':night?'Nacht':!a?'Horizont fehlt':!a.front?'Sonne hinter Modulebene':a.shade.toFixed(1)+' % Direktschatten');
-   return '<g data-module="'+esc(f.m.id)+'" role="button" tabindex="0" aria-label="'+esc(title)+'" class="panel"><title>'+esc(title)+'</title><polygon points="'+coords+'" fill="#28394a" stroke="#88adc7" stroke-width=".08"/>'+cells.map(cell=>'<polygon points="'+poly(cell.points,project)+'" fill="'+cellColor(cell.transmission,a.front,night,options.heatmap!==false)+'" stroke="#253749" stroke-width=".025"/>').join('')+'<polygon points="'+coords+'" fill="none" stroke="'+(selected===f.m.id?'#fff5b4':f.m.color||'#a2c2d6')+'" stroke-width="'+(selected===f.m.id?'.18':'.075')+'"/></g>';
+   return '<g data-module="'+esc(f.m.id)+'" role="button" tabindex="0" aria-label="'+esc(title)+'" class="panel"><title>'+esc(title)+'</title><polygon points="'+coords+'" fill="#28394a" stroke="#88adc7" stroke-width=".08"/>'+cells.map(cell=>'<polygon points="'+poly(cell.points,project)+'" fill="'+cellColor(options.heatmap===false?30+(cell.transmission-30)*strength:cell.transmission,a.front,night,options.heatmap!==false)+'" stroke="#253749" stroke-opacity=".48" stroke-width=".014"/>').join('')+'<polygon points="'+coords+'" fill="none" stroke="'+(selected===f.m.id?'#fff5b4':f.m.color||'#a2c2d6')+'" stroke-width="'+(selected===f.m.id?'.18':'.075')+'"/></g>';
   }
   const treeData=' data-tree="'+(f.candidate?'candidate':'confirmed')+'" pointer-events="none"';
   if(f.kind==='tree-lobe'){
@@ -258,21 +299,22 @@ export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
   if(f.kind==='tree-footprint')return '<polygon'+treeData+' data-tree-part="footprint" points="'+coords+'" fill="none" stroke="#bce9ad" stroke-opacity=".75" stroke-width=".065" stroke-dasharray=".22 .18"><title>'+esc(f.label)+'</title></polygon>';
   if(f.kind==='obstacle')return '<polygon points="'+coords+'" fill="'+(f.canopy?'#67ac7d':'#ac9877')+'" fill-opacity="'+(f.canopy?.44:.95)+'" stroke="#b1c8b0" stroke-width=".04"/>';
   let shadow='';
-  // Only nearest roof surfaces receive mesh shadows; visual context is not DSM.
-  if(f.kind==='roof'&&!night&&roofs.indexOf(f)>=0&&Math.hypot(...f.points[0].slice(0,2))<35){
-   const paths=caster.filter(g=>g!==f).map(g=>shadowOnPlane(g.points,f.points,sun)).filter(p=>p.length>=3);
-   shadow='<g clip-path="url(#'+scenePrefix+roofs.indexOf(f)+')" opacity=".39">'+paths.map(p=>'<polygon fill="#101825" points="'+poly(p,project)+'"/>').join('')+'</g>';
-  }
-  return '<polygon points="'+coords+'" fill="'+faceColor(f.kind,night,f.points,sun)+'" stroke="#9eacb4" stroke-opacity=".46" stroke-width=".04"/>'+shadow+(roofModules.get(f)||[]).map(draw).join('');
+  if(f.kind==='roof')shadow=shadows(f.points,scenePrefix+roofs.indexOf(f),f);
+  return '<polygon points="'+coords+'" fill="'+faceColor(f.kind,night,f.points,sun,contrastAt(frame,normalOf(f.points)||[0,0,1]))+'" stroke="#9eacb4" stroke-opacity=".46" stroke-width=".04"/>'+shadow+(roofModules.get(f)||[]).map(draw).join('');
  };
  const chunks=faces.map(draw).join('');
- const groundShadow=night?'':'<g clip-path="url(#shadow-ground)" opacity=".34">'+caster.map(f=>shadowOnPlane(f.points,base,sun)).filter(p=>p.length>=3).map(p=>'<polygon points="'+poly(p,project)+'" fill="#162332"/>').join('')+'</g>';
- const sunStart=[center[0],center[1],center[2]],sunEnd=[center[0]+sun[0]*extent*.65,center[1]+sun[1]*extent*.65,center[2]+sun[2]*extent*.65];
- const p=project(sunStart),e=project(sunEnd);
- const north=sunVector(0,0,bearing),np=project([center[0]+north[0]*extent*.8,center[1]+north[1]*extent*.8,groundZ]);
+ const groundShadow=shadows(base,'shadow-ground');
+ // A direction diagram centred on the array, scaled to stay visible at any zoom.
+ const p=project(center);
+ const sunPoint=vec=>project(center.map((v,k)=>v+vec[k]*half*.41));
+ const e=sunPoint(sun);
+ const path=(options.track||[]).filter((f,i)=>i%10===0&&f.daylight)
+  .map(f=>sunPoint(sunVector(f.azimuth,f.elevation,bearing)).join(',')).join(' ');
+ const arc=path?'<polyline points="'+path+'" stroke="#ffe0a0" fill="none" stroke-dasharray="3 5" vector-effect="non-scaling-stroke" stroke-width="1.5" opacity=".65" pointer-events="none"/>':'';
+ const north=sunVector(0,0,bearing),np=project([center[0]+north[0]*half*.39,center[1]+north[1]*half*.39,center[2]]);
  const gp=project([center[0],center[1],groundZ+.12]);
  const compass='<path d="M'+gp.join(' ')+' L'+np.join(' ')+'" stroke="#c1d0df" stroke-width=".08" stroke-dasharray=".35 .25" opacity=".8"/><text x="'+np[0]+'" y="'+np[1]+'" fill="#dfebef" font-size="1.1" font-weight="bold">N</text>';
- const sunlight=night?'':'<path d="M'+p.join(' ')+' L'+e.join(' ')+'" stroke="#ffe292" stroke-width=".12" stroke-dasharray=".5 .3" opacity=".9"/><circle cx="'+e[0]+'" cy="'+e[1]+'" r=".8" fill="#ffce5e" stroke="#ffedaf" stroke-width=".15"/><circle cx="'+e[0]+'" cy="'+e[1]+'" r="1.4" fill="none" stroke="#ffce5e" opacity=".35" stroke-width=".18"/>';
+ const sunlight=night?'':'<g pointer-events="none" opacity="'+(.25+.75*contrastAt(frame,[0,0,1]))+'"><path d="M'+p.join(' ')+' L'+e.join(' ')+'" stroke="#ffe292" stroke-width=".12" stroke-dasharray=".5 .3" opacity=".9"/><circle cx="'+e[0]+'" cy="'+e[1]+'" r=".8" fill="#ffce5e" stroke="#ffedaf" stroke-width=".15"/><circle cx="'+e[0]+'" cy="'+e[1]+'" r="1.4" fill="none" stroke="#ffce5e" opacity=".35" stroke-width=".18"/></g>';
  const markers=[];
  if(options.markers!==false&&!night){for(const m of modules){const a=frame?.modules?.[m.id],lim=a?.limiter;if(!a?.front||!lim||!finitePoint(lim.point))continue;const pos=lim.point;
   if(Math.hypot(pos[0]-center[0],pos[1]-center[1])>48)continue;
@@ -283,21 +325,106 @@ export function makeScene(scene,frame,angle=35,zoom=1,selected='',options={}){
  return line+'<g><title>DOM-Höhenpunkt · '+mark.count+' Modul(e), Objektart unbekannt</title><path d="M'+x+' '+(y-r)+' L'+(x+r)+' '+y+' L'+x+' '+(y+r)+' L'+(x-r)+' '+y+' Z" fill="#ffb45c" stroke="#fff1cd" stroke-width=".065"/><circle cx="'+x+'" cy="'+y+'" r="'+(r+.27)+'" fill="none" stroke="#ffb45c" opacity=".65" stroke-width=".07"/></g>';}).join('');
  // Fit the house/module envelope instead of arbitrarily centring on the ground.
  const focal=modules.flatMap(m=>rectModule(m,bearing)).map(project),cx=focal.length?(Math.min(...focal.map(p=>p[0]))+Math.max(...focal.map(p=>p[0])))/2:0,cy=focal.length?(Math.min(...focal.map(p=>p[1]))+Math.max(...focal.map(p=>p[1])))/2:0;
- const vh=half*1.21;return '<svg class="scene" preserveAspectRatio="xMidYMid meet" viewBox="'+[cx-half,cy-vh*.42,2*half,vh].join(' ')+'" role="img" aria-label="Drehbare 3D-Darstellung von Gebäuden, Modulen und Vegetationsregionen"><defs>'+defs+foliageDefs+'</defs><polygon points="'+poly(base,project)+'" fill="'+(night?'#263645':'#4d6460')+'" stroke="#83918b" stroke-opacity=".4" stroke-width=".08"/>'+groundShadow+compass+chunks+marks+sunlight+'</svg>';
+ const vh=half*1.21;return '<svg class="scene" preserveAspectRatio="xMidYMid meet" viewBox="'+[cx-half,cy-vh*.49,2*half,vh].join(' ')+'" role="img" aria-label="Drehbare 3D-Darstellung von Gebäuden, Modulen und Vegetationsregionen"><defs>'+defs+foliageDefs+'</defs><polygon points="'+poly(base,project)+'" fill="'+(night?'#263645':'#4d6460')+'" stroke="#83918b" stroke-opacity=".4" stroke-width=".08"/>'+groundShadow+compass+chunks+marks+arc+sunlight+'</svg>';
 }
 export function nearestFrame(frames,iso){
  const t=Date.parse(iso);if(!frames?.length||!Number.isFinite(t))return 0;
  let i=0;for(let j=1;j<frames.length;j++)if(Math.abs(Date.parse(frames[j].time)-t)<Math.abs(Date.parse(frames[i].time)-t))i=j;
  return i;
 }
-const css=`:host{display:block;color:var(--primary-text-color,#e4edf4);--muted:var(--secondary-text-color,#a5b6c8);--line:var(--divider-color,#46566b)}*{box-sizing:border-box}ha-card{overflow:hidden;display:block;border-radius:var(--ha-card-border-radius,20px);background:var(--ha-card-background,var(--card-background-color,#172433))}.shell{padding:16px;display:grid;gap:12px;max-width:1120px;margin:0 auto}.header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.header h2{margin:0;font-size:1.28rem;letter-spacing:-.03em}.sub,.note{font-size:.77rem;line-height:1.45;color:var(--muted)}button,select,input{font:inherit;color:inherit}button,select{border:1px solid var(--line);border-radius:11px;padding:8px 12px;background:var(--secondary-background-color,#263849)}button{cursor:pointer;min-height:40px;font-weight:650}button[aria-pressed=true]{background:#196b5b;color:white;border-color:#57d3a9}button:focus-visible,select:focus-visible,input:focus-visible,.panel:focus-visible{outline:2px solid #ffc96a}.visual{position:relative;background:radial-gradient(ellipse at 70% 0%,#243c50,#101b28 80%);border-radius:14px;overflow:hidden}.scene{display:block;width:100%;height:auto;max-height:500px;touch-action:pan-y}.panel{cursor:pointer}.controls{display:flex;gap:6px;flex-wrap:wrap}.controls button{flex:1;min-width:40px}.timeline{display:grid;grid-template-columns:minmax(80px,125px) 1fr;align-items:center;gap:8px}.time-labels{margin-left:133px}.time-labels span:nth-child(2){text-align:center;flex:1}.timeline input{width:100%;accent-color:#58c6a9}.timeline strong{font-variant-numeric:tabular-nums;white-space:nowrap}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:7px}.kpi{padding:10px;border:1px solid var(--line);border-radius:12px;display:grid;gap:4px}.kpi b{font-size:1.2rem}.kpi span{font-size:.71rem;color:var(--muted)}.legend{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:.74rem}.gradient{height:8px;min-width:60px;flex:1;border-radius:8px;background:linear-gradient(90deg,#29b1d1,#eb8e3b)}.status{font-size:.75rem;color:#ffd385}.picker{max-width:100%;min-width:0}.detail{border-top:1px solid var(--line);padding-top:8px}.night{font-weight:600;color:#abc0d3}.error{color:#ffb1a3}.stage{position:relative}.bands{display:grid;gap:5px}.band{display:grid;grid-template-columns:minmax(80px,125px) 1fr;align-items:center;gap:8px;font-size:.73rem}.band svg{width:100%;height:12px;border-radius:4px;display:block}.arrayrow{display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid var(--line);border-radius:11px;padding:8px 10px;font-size:.79rem;flex-wrap:wrap}.arrayrow b{font-size:.92rem}.legend .marker{color:#ffb45c}.smallbuttons{display:flex;flex-wrap:wrap;gap:6px}.smallbuttons button{font-size:.75rem;min-height:34px;padding:6px 9px}.note strong{color:var(--primary-text-color)}.badge{position:absolute;top:10px;left:10px;background:#17283bd9;color:#f1f6fc;padding:6px 9px;border-radius:8px;font-size:.73rem;pointer-events:none}@media(max-width:420px){.shell{padding:10px}.header h2{font-size:1.08rem}.kpi b{font-size:1.05rem}.controls button{padding:7px}.timeline,.band{grid-template-columns:90px 1fr}.time-labels{margin-left:98px}.time-labels span:nth-child(2){display:none}}`;
-function timelineBands(scene,frames,index){
+const css=`.shell .controls{display:grid;grid-template-columns:repeat(4,minmax(32px,1fr)) repeat(2,minmax(73px,1.35fr));gap:4px}.shell .controls button{padding:5px 2px;min-width:0;font-size:.84rem}.shell .controls button:nth-child(-n+4){font-size:1.12rem}.shell .smallbuttons{display:grid;grid-template-columns:1fr 1fr}.smallbuttons button{white-space:nowrap}.shell .smallbuttons button{padding:5px 2px}.shell .band.plot{margin-bottom:3px}.shell .band.plot svg{border-radius:8px}.ticks{margin-left:calc(24% + 8px);display:flex;justify-content:space-between;color:var(--muted);font-size:.68rem}.bands svg{shape-rendering:geometricPrecision}.bands rect{shape-rendering:crispEdges}.shell{container-type:inline-size}@container(min-width:450px){.shell .smallbuttons{display:flex}}@container(max-width:305px){.shell .controls{grid-template-columns:repeat(4,1fr)}.shell .controls button:nth-child(n+5){grid-column:span 2}}:host .sky{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.sky .kpi{padding:9px 7px;background:#769eb710;align-content:start}.sky .kpi b{font-size:clamp(.88rem,3vw,1.15rem);font-variant-numeric:tabular-nums}.sky .kpi:nth-child(2) b{color:#25afbf}.sky .kpi:last-child b{color:#ee964d}.band.plot svg{height:64px;background:#142332}.band span{overflow:hidden;text-overflow:ellipsis}.bands .band{grid-template-columns:24% 1fr}.shell .timeline{grid-template-columns:24% 1fr}.shell .time-labels{margin-left:calc(24% + 8px)}.timeline input{margin:0}.band svg{background:#162632}.shell{min-width:0;grid-template-columns:minmax(0,1fr)}.note summary{cursor:pointer}:host{display:block;color:var(--primary-text-color,#e4edf4);--muted:var(--secondary-text-color,#a5b6c8);--line:var(--divider-color,#46566b)}*{box-sizing:border-box}ha-card{overflow:hidden;display:block;border-radius:var(--ha-card-border-radius,20px);background:var(--ha-card-background,var(--card-background-color,#172433))}.shell{padding:16px;display:grid;gap:12px;max-width:1120px;margin:0 auto}.header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.header h2{margin:0;font-size:1.28rem;letter-spacing:-.03em}.sub,.note{font-size:.77rem;line-height:1.45;color:var(--muted)}button,select,input{font:inherit;color:inherit}button,select{border:1px solid var(--line);border-radius:11px;padding:8px 12px;background:var(--secondary-background-color,#263849)}button{cursor:pointer;min-height:40px;font-weight:650}button[aria-pressed=true]{background:#196b5b;color:white;border-color:#57d3a9}button:focus-visible,select:focus-visible,input:focus-visible,.panel:focus-visible{outline:2px solid #ffc96a}.visual{position:relative;background:radial-gradient(ellipse at 70% 0%,#243c50,#101b28 80%);border-radius:14px;overflow:hidden}.scene{display:block;width:100%;height:auto;max-height:500px;touch-action:pan-y}.panel{cursor:pointer}.controls{display:flex;gap:6px;flex-wrap:wrap}.controls button{flex:1;min-width:40px}.timeline{display:grid;grid-template-columns:minmax(80px,125px) 1fr;align-items:center;gap:8px}.time-labels{margin-left:133px}.time-labels span:nth-child(2){text-align:center;flex:1}.timeline input{width:100%;accent-color:#58c6a9}.timeline strong{font-variant-numeric:tabular-nums;white-space:nowrap}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:7px}.kpi{padding:10px;border:1px solid var(--line);border-radius:12px;display:grid;gap:4px}.kpi b{font-size:1.2rem}.kpi span{font-size:.71rem;color:var(--muted)}.legend{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:.74rem}.gradient{height:8px;min-width:60px;flex:1;border-radius:8px;background:linear-gradient(90deg,#29b1d1,#eb8e3b)}.status{font-size:.75rem;color:#ffd385}.picker{max-width:100%;min-width:0}.detail{border-top:1px solid var(--line);padding-top:8px}.night{font-weight:600;color:#abc0d3}.error{color:#ffb1a3}.stage{position:relative}.bands{display:grid;gap:5px}.band{display:grid;grid-template-columns:minmax(80px,125px) 1fr;align-items:center;gap:8px;font-size:.73rem}.band svg{width:100%;height:12px;border-radius:4px;display:block}.arrayrow{display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid var(--line);border-radius:11px;padding:8px 10px;font-size:.79rem;flex-wrap:wrap}.arrayrow b{font-size:.92rem}.legend .marker{color:#ffb45c}.smallbuttons{display:flex;flex-wrap:wrap;gap:6px}.smallbuttons button{font-size:.75rem;min-height:34px;padding:6px 9px}.note strong{color:var(--primary-text-color)}.badge{position:absolute;top:10px;left:10px;background:#17283bd9;color:#f1f6fc;padding:6px 9px;border-radius:8px;font-size:.73rem;pointer-events:none}@media(max-width:420px){.shell{padding:10px}.header h2{font-size:1.08rem}.kpi b{font-size:1.05rem}.controls button{padding:7px}.timeline,.band{grid-template-columns:90px 1fr}.time-labels{margin-left:98px}.time-labels span:nth-child(2){display:none}}`;
+// Radiation is a preceding-hour mean. Cloud cover is instantaneous.
+// Keep gaps explicit and never multiply the all-sky DNI by cloud cover.
+export function weatherAt(time, hours){
+ const t=Date.parse(time), hour=3600000, start=Math.floor(t/hour)*hour;
+ const left=hours.get(start), right=hours.get(start+hour);
+ const fraction=(t-start)/hour;
+ const cloud=left?.cloud==null?null:fraction===0?left.cloud:right?.cloud==null?null:
+  left.cloud+(right.cloud-left.cloud)*fraction;
+ return {cloud,dni:right?.dni??null,dhi:right?.dhi??null};
+}
+export function attachWeather(frames,live){
+ const hours=new Map((live.weather||[]).map(row=>[Date.parse(row.time),row]));
+ for(const f of [...frames,live])f.sky=weatherAt(f.time,hours);
+}
+export function planeLight(modules,frame){
+ if(!frame?.daylight)return {incident:0,blocked:0};
+ if(frame.sky?.dni==null)return null;
+ let area=0,incident=0,blocked=0;
+ const sun=sunVector(frame.azimuth,frame.elevation);
+ for(const m of modules){
+  const a=frame.modules[m.id];
+  if(a?.shade==null)return null;
+  const size=m.width*m.height;
+  const power=a.front?size*frame.sky.dni*Math.max(0,dot(sun,sunVector(m.azimuth,90-m.tilt))):0;
+  area+=size;incident+=power;blocked+=power*a.shade/100;
+ }
+ return area?{incident:incident/area,blocked:blocked/area}:null;
+}
+export function contrastAt(frame,normal){
+ if(!frame?.daylight)return 0;
+ const sky=frame.sky;
+ if(sky?.dni==null||sky.dhi==null)return 1;
+ const direct=sky.dni*Math.max(0,dot(normal,sunVector(frame.azimuth,frame.elevation)));
+ const diffuse=sky.dhi*(1+normal[2])/2;
+ return direct/Math.max(1,direct+diffuse);
+}
+function skySummary(f,modules){
+ const sky=f?.sky,light=planeLight(modules,f);
+ const fmt=(v,u=' W/m²')=>v==null?'—':Math.round(v)+u;
+ return '<div class="sky">'+kpi('Bewölkung',fmt(sky?.cloud,' %'))+
+  kpi('Direkt am Modul',fmt(light?light.incident-light.blocked:null))+
+  kpi('Durch Schatten blockiert',fmt(light?.blocked))+'</div>'+
+  (sky?.dni==null||sky.dhi==null?'<div class="sub">Strahlungsdaten fehlen · geometrische Ansicht</div>':'');
+}
+function lightChart(frames,modules,index){
+ const light=frames.map(f=>planeLight(modules,f)),n=frames.length;
+ const peak=Math.max(100,Math.ceil(Math.max(...light.map(v=>v?.incident||0))/100)*100);
+ const area=key=>{
+  let d='',open=false;
+  light.forEach((v,i)=>{
+   if(v){
+    const y=100-98*(v.incident-(key?v.blocked:0))/peak;
+    d+=(open?'L':'M'+i+' 100 L')+i+' '+y.toFixed(2);open=true;
+   }
+   if(open&&(!v||i===n-1)){d+='L'+i+' 100Z';open=false;}
+  });
+  return d;
+ };
+ return '<div class="band plot"><span>Direktlicht<br>'+peak+' W/m²</span><svg viewBox="0 0 '+n+' 100" preserveAspectRatio="none" role="img" aria-label="Direktstrahlung auf Modulfläche vor und nach Verschattung"><path fill="#ed984e" d="'+area(false)+'"/><path fill="#36b6c8" d="'+area(true)+'"/>'+cursor(index,100)+'</svg></div>';
+}
+function cursor(i,h){
+ return '<line x1="'+i+'" x2="'+i+'" y1="0" y2="'+h+'" stroke="#fff" vector-effect="non-scaling-stroke" stroke-width="1.5"/>';
+}
+function timelineBands(scene,frames,index,selected){
  if(!scene?.groups?.length||!frames?.length)return '';
- return '<div class="bands">'+scene.groups.map(g=>{const mods=scene.layout.modules.filter(m=>m.group===g.id);return '<div class="band"><span style="color:'+g.color+'">'+esc(g.name)+'</span><svg viewBox="0 0 '+frames.length+' 9" preserveAspectRatio="none" role="img" aria-label="'+esc(g.name)+' Direktschatten über den Tag">'+frames.map((f,i)=>{const st=shadeStats(mods,f),a=st.mean==null?null:st.mean/100,col=!f.daylight?'#304051':st.front===0?'#75638c':'rgb('+Math.round(48+187*a)+','+Math.round(177-35*a)+','+Math.round(211-152*a)+')';return '<rect x="'+i+'" y="0" width="1.02" height="9" fill="'+col+'"/>';}).join('')+'<line x1="'+index+'" x2="'+index+'" y1="0" y2="9" stroke="#fff" stroke-width="1"/></svg></div>';}).join('')+'</div>';
+ const all=scene.layout.modules,one=all.find(m=>m.id===selected),focus=one?[one]:all;
+ const band=(label,color,values)=>{
+  const runs=[];
+  for(let i=0;i<values.length;){
+   let j=i+1;while(j<values.length&&values[j]===values[i])j++;
+   runs.push('<rect x="'+i+'" width="'+(j-i+.2)+'" height="9" fill="'+values[i]+'"/>');i=j;
+  }
+  return '<div class="band"><span style="color:'+color+'">'+esc(label)+'</span><svg viewBox="0 0 '+frames.length+' 9" preserveAspectRatio="none" role="img" aria-label="'+esc(label)+'">'+runs.join('')+cursor(index,9)+'</svg></div>';
+ };
+ const clouds=band('Wolken','inherit',frames.map(f=>{
+  const c=f.sky?.cloud;
+  return c==null?'#554957':'hsl(208 32% '+Math.round(20+.72*c)+'%)';
+ }));
+ const groups=scene.groups.map(g=>({...g,mods:all.filter(m=>m.group===g.id)}));
+ if(one)groups.push({name:one.label,color:'#ffc769',mods:focus});
+ const format=new Intl.DateTimeFormat('de-DE',{timeZone:scene.timezone||'Europe/Berlin',hour:'2-digit',minute:'2-digit'});
+ const ticks='<div class="ticks">'+[0,.25,.5,.75,1].map(x=>'<span>'+(x===1?'24:00':format.format(new Date(frames[Math.floor(x*frames.length)].time)))+'</span>').join('')+'</div>';
+ return '<div class="bands">'+lightChart(frames,focus,index)+ticks+clouds+groups.map(g=>band(g.name,g.color,frames.map(f=>{
+  if(!f.daylight)return '#304051';
+  const st=shadeStats(g.mods,f);
+  if(st.known<st.total)return '#554957';
+  return st.mean==null?'#75638c':cellColor(100-st.mean,true,false);
+ }))).join('')+'</div>';
 }
 const kpi=(title,v)=>'<div class="kpi"><b>'+esc(v)+'</b><span>'+esc(title)+'</span></div>';
 class LiveShadow extends HTMLElement{
- constructor(){super();this.attachShadow({mode:'open'});this.angle=35;this.zoom=1;this.top=false;this.heatmap=true;this.markers=true;this.trees=false;this.treeStatus='';this.follow=true;this.index=0;this.selected='';this.generation=0;this.entries=[];this.sceneData=null;this.frames=[];this.live=null;}
+ constructor(){super();this.attachShadow({mode:'open'});this.angle=35;this.zoom=1.45;this.top=false;this.heatmap=true;this.markers=true;this.trees=false;this.treeStatus='';this.follow=true;this.index=0;this.selected='';this.generation=0;this.entries=[];this.sceneData=null;this.frames=[];this.live=null;}
  setConfig(config){clearInterval(this.timer);this.timer=null;this.config=config||{};this.trees=config?.vegetation===true;this.treeStatus='';this.anchorId=config?.entry_id||null;this.selection=config?.combined===false?(config?.entry_id||null):'all';this.generation++;this.sceneData=null;this.frames=[];this.live=null;this.started=false;this.render();this.start();}
  set hass(h){this._hass=h;this.start();}
  connectedCallback(){this.start();}
@@ -308,8 +435,8 @@ class LiveShadow extends HTMLElement{
   try{const entries=await this._hass.callWS({type:'solar_forecast_3d/shadow_sites'});if(tag!==this.generation)return;this.entries=entries;this.anchorId=this.anchorId||this.entries[0]?.entry_id;if(!this.entries.some(x=>x.entry_id===this.anchorId))throw Error('Keine aktive Solar Forecast 3D-Anlage mit Modulhorizont.');
    this.nearby=nearbySites(entries,this.anchorId);if(this.selection==='all'&&this.nearby.length<2)this.selection=this.anchorId;
    const targets=this.selection==='all'?this.nearby:entries.filter(e=>e.entry_id===(this.selection||this.anchorId));if(!targets.length)throw Error('Anlage nicht verfügbar.');this.targets=targets;
-   const items=await Promise.all(targets.map(async t=>{const req=type=>this._hass.callWS({type,entry_id:t.entry_id});const [scene,day,live]=await Promise.all([req('solar_forecast_3d/shadow_scene'),req('solar_forecast_3d/shadow_day'),req('solar_forecast_3d/shadow_now')]);return {id:t.entry_id,name:t.name,scene,day,frame:live};}));
-   if(tag!==this.generation)return;this.sceneData=combineScenes(items);this.frames=combineDays(items,this.sceneData);this.date=items[0].day.date;this.live=combineFrame(items,this.sceneData);this.index=nearestFrame(this.frames,this.live.time);this.loading=false;this.render();if(this.trees)this.loadTrees();
+   const items=await Promise.all(targets.map(async t=>{const req=type=>this._hass.callWS({type,entry_id:t.entry_id,...(type.endsWith('/shadow_day')?{minutes:true}:{})});const [scene,day,live]=await Promise.all([req('solar_forecast_3d/shadow_scene'),req('solar_forecast_3d/shadow_day'),req('solar_forecast_3d/shadow_now')]);return {id:t.entry_id,name:t.name,scene,day,frame:live};}));
+   if(tag!==this.generation)return;this.dragging=false;this.sceneData=combineScenes(items);this.frames=combineDays(items,this.sceneData);this.date=items[0].day.date;this.live=combineFrame(items,this.sceneData);attachWeather(this.frames,this.live);this.index=nearestFrame(this.frames,this.live.time);this.loading=false;this.render();if(this.trees)this.loadTrees();
   }catch(e){if(tag!==this.generation)return;this.error=e.message||String(e);this.loading=false;this.render();}
  }
  async loadTrees(){
@@ -329,26 +456,26 @@ class LiveShadow extends HTMLElement{
  async refreshLive(){if(this.loading||!this.sceneData||!this.isConnected)return;const tag=this.generation;
   try{const items=await Promise.all(this.targets.map(async t=>({id:t.entry_id,frame:await this._hass.callWS({type:'solar_forecast_3d/shadow_now',entry_id:t.entry_id})})));if(tag!==this.generation)return;const live=combineFrame(items,this.sceneData);this.error='';
    const civil=new Intl.DateTimeFormat('sv-SE',{timeZone:this.sceneData.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(live.time));
-   if(civil!==this.date){await this.load();return;}this.live=live;if(this.follow){this.index=nearestFrame(this.frames,live.time);this.render();}
+   if(civil!==this.date){await this.load();return;}this.live=live;attachWeather(this.frames,live);if(this.follow){this.index=nearestFrame(this.frames,live.time);}if(!this.dragging)this.render();
   }catch{if(tag===this.generation){this.error='Live-Aktualisierung fehlgeschlagen; letzter Sonnenstand bleibt sichtbar.';this.render();}}
  }
  frame(){return this.follow?this.live:this.frames[this.index];}
- visualOptions(){return {top:this.top,heatmap:this.heatmap,markers:this.markers,trees:this.trees};}
+ visualOptions(){return {top:this.top,heatmap:this.heatmap,markers:this.markers,trees:this.trees,track:this.frames};}
  clock(f){return f?new Date(f.time).toLocaleTimeString('de-DE',{timeZone:this.sceneData?.timezone||'Europe/Berlin',hour:'2-digit',minute:'2-digit'}):'—';}
  render(){const root=this.shadowRoot;if(!root)return;
   const f=this.frame(),mods=this.sceneData?.layout?.modules||[],samples=mods.map(m=>[m,f?.modules?.[m.id]]),st=shadeStats(mods,f),sel=samples.find(([m])=>m.id===this.selected),groupRows=(this.sceneData?.groups||[]).map(g=>{const a=shadeStats(mods.filter(m=>m.group===g.id),f);return '<div class="arrayrow"><b style="color:'+g.color+'">'+esc(g.name)+'</b><span>'+a.total+' Module · '+(f?.daylight?a.front+' sonnenzugewandt · '+a.rear+' Rückseite':'Nacht')+(a.known<a.total?' · '+(a.total-a.known)+' ohne Daten':'')+'</span><strong>'+(a.mean==null?'—':a.mean.toFixed(1)+' % Direktschatten')+'</strong></div>';}).join('');
-  const title=esc(this.config?.title||'Live Shadow · 3D');
-  root.innerHTML='<style>'+css+'</style><ha-card><div class="shell"><div class="header"><div><h2>'+title+'</h2><div class="sub">Sonnenstand & modellierter Direktschatten</div></div><select class="picker" id="entry" aria-label="PV-Anlage">'+((this.nearby?.length>1?'<option value="all" '+(this.selection==='all'?'selected':'')+'>Gemeinsam · '+this.nearby.length+' Anlagen</option>':'')+this.entries.map(e=>'<option value="'+esc(e.entry_id)+'" '+(e.entry_id===(this.selection||this.anchorId)?'selected':'')+'>'+esc(e.name)+'</option>').join(''))+'</select></div>'+(this.error?'<div class="error">'+esc(this.error)+'</div>':'')+(this.loading?'<div class="sub">3D-Gebäudedaten und Schatten werden geladen…</div>':'')+(!this.sceneData?'<button id="retry">Neu laden</button>':'<div class="stage"><div class="visual" id="visual">'+makeScene(this.sceneData,f,this.angle,this.zoom,this.selected,this.visualOptions())+'</div><div class="badge">'+(this.follow?'● LIVE':'ZEITVORSCHAU')+' · '+this.clock(f)+(f&&!f.daylight?' · Nacht':'')+'</div></div><div class="controls"><button id="left" aria-label="Nach links drehen">↶</button><button id="right" aria-label="Nach rechts drehen">↷</button><button id="out" aria-label="Verkleinern">−</button><button id="in" aria-label="Vergrößern">+</button><button id="reset">Ansicht</button><button id="live" aria-pressed="'+this.follow+'">● Jetzt</button></div><div class="smallbuttons"><button id="top" aria-pressed="'+this.top+'">Draufsicht</button><button id="heatmap" aria-pressed="'+this.heatmap+'">Heatmap</button><button id="markers" aria-pressed="'+this.markers+'">DSM-Hindernisse</button><button id="trees" aria-pressed="'+this.trees+'">Bäume</button></div>'+(this.trees&&this.treeStatus?'<div class="sub">'+esc(this.treeStatus)+'</div>':'')+'<div class="timeline"><strong id="clock">'+this.clock(f)+'</strong><input id="time" type="range" min="0" max="'+Math.max(0,this.frames.length-1)+'" step="1" value="'+this.index+'" aria-label="Uhrzeit heute"></div><div class="legend time-labels"><span>00:00</span><span>Tagessimulation · 5-Minuten-Schritte</span><span>24:00</span></div>'+timelineBands(this.sceneData,this.frames,this.index)+'<div class="kpis">'+kpi('Sonnenhöhe',f?f.elevation.toFixed(1)+'°':'—')+kpi('Azimut · 0° Nord',f?f.azimuth.toFixed(1)+'°':'—')+kpi('Sonnenzugewandt',f?.daylight?st.front+' / '+st.total:'Nacht')+kpi('Davon mit Schatten',f?.daylight?st.shaded+' / '+st.front:'—')+kpi('Direktschatten · Fläche',st.mean==null?'—':st.mean.toFixed(1)+' %')+'</div>'+groupRows+'<div class="legend"><span>Direktlicht</span><span class="gradient"></span><span>Schatten</span><span>Violett: Sonne hinter Paneelebene</span><span class="marker">◆ DSM-Höhenpunkt</span>'+(this.trees?'<span style="color:#86c58a">● Baumkrone · schematisch, Kandidat mit gestricheltem Fußabdruck</span>':'')+'</div>'+(sel?'<div class="detail"><strong>'+esc(sel[0].groupName+' · '+sel[0].label)+'</strong> · '+(sel[1]?.shade==null?'Kein direktes Licht':!sel[1].front?'Sonne hinter Modulebene':sel[1].shade.toFixed(1)+' % Direktschatten')+' · Datenabdeckung '+(sel[1]?Math.round(sel[1].coverage*100)+' %':'—')+(sel[1]?.limiter?' · DSM-Hindernis ca. '+sel[1].limiter.distance_m.toFixed(1)+' m entfernt, Höhenwinkel '+sel[1].limiter.horizon_deg.toFixed(1)+'°':'')+'</div>':'')+'<div class="note">'+esc(this.sceneData.source)+(this.sceneData.truncated?' · Umgebung gekürzt':'')+'. Die Heatmap zeigt geometrisch blockiertes Direktlicht auf sonnenzugewandten Modulen (flächengewichtet), nicht den prozentualen Ertragsverlust. Orange Rauten markieren anonyme DSM-Begrenzungspunkte. Grüne Kronen mit gestricheltem Fußabdruck zeigen Vegetationskandidaten aus amtlichen Sommer-Höhendaten und Luftbild. Die organischen Baumformen, Stämme und Gruppen sind schematisch, nicht vermessen. Bestätigte Kronen sind kräftiger dargestellt. Diese Baumdarstellung verändert weder Schattenberechnung noch Prognose. Geometrische Gebäudeschatten sind Orientierung. Kein Wetter, keine Echtzeitmessung. '+(this.trees&&this.sceneData.vegetationAttribution?esc(this.sceneData.vegetationAttribution)+' · ':'')+(!this.sceneData.faces?.length?'Keine Gebäudeflächen verfügbar; nur Module dargestellt.':'')+'</div>')+'</div></ha-card>';
+  const title=esc(this.config?.title||'Sonne & Schatten');
+  root.innerHTML='<style>'+css+'</style><ha-card><div class="shell"><div class="header"><div><h2>'+title+'</h2><div class="sub">3D-Prognose · Open-Meteo & Geländemodell</div></div><select class="picker" id="entry" aria-label="PV-Anlage">'+((this.nearby?.length>1?'<option value="all" '+(this.selection==='all'?'selected':'')+'>Gemeinsam · '+this.nearby.length+' Anlagen</option>':'')+this.entries.map(e=>'<option value="'+esc(e.entry_id)+'" '+(e.entry_id===(this.selection||this.anchorId)?'selected':'')+'>'+esc(e.name)+'</option>').join(''))+'</select></div>'+(this.error?'<div class="error">'+esc(this.error)+'</div>':'')+(this.loading?'<div class="sub">3D-Gebäudedaten und Schatten werden geladen…</div>':'')+(!this.sceneData?'<button id="retry">Neu laden</button>':'<div class="stage"><div class="visual" id="visual">'+makeScene(this.sceneData,f,this.angle,this.zoom,this.selected,this.visualOptions())+'</div><div class="badge">'+(this.follow?(this.error?'LETZTER STAND':'● LIVE'):'ZEITVORSCHAU')+' · '+this.clock(f)+(f&&!f.daylight?' · Nacht':'')+'</div></div><div class="controls"><button id="left" aria-label="Nach links drehen">↶</button><button id="right" aria-label="Nach rechts drehen">↷</button><button id="out" aria-label="Verkleinern">−</button><button id="in" aria-label="Vergrößern">+</button><button id="reset">Ansicht</button><button id="live" aria-pressed="'+this.follow+'">● Jetzt</button></div><div class="smallbuttons"><button id="top" aria-pressed="'+this.top+'">Draufsicht</button><button id="heatmap" aria-pressed="'+this.heatmap+'">'+(this.heatmap?'Heatmap aktiv':'Lichtansicht')+'</button><button id="markers" aria-pressed="'+this.markers+'">DSM-Hindernisse</button><button id="trees" aria-pressed="'+this.trees+'">Bäume</button></div>'+(this.trees&&this.treeStatus?'<div class="sub">'+esc(this.treeStatus)+'</div>':'')+'<div class="timeline"><strong id="clock">'+this.clock(f)+'</strong><input id="time" type="range" min="0" max="'+Math.max(0,this.frames.length-1)+'" step="1" value="'+this.index+'" aria-label="Uhrzeit heute"></div><div class="legend time-labels"><span>00:00</span><span>Heute · 1-Minuten-Schritte</span><span>24:00</span></div>'+'<div class="sub">'+(sel?'Modul '+esc(sel[0].label)+' · erneut antippen für Gesamtansicht':'Alle Module · Flächenmittel')+'</div><div id="weather">'+skySummary(f,sel?[sel[0]]:mods)+'</div>'+timelineBands(this.sceneData,this.frames,this.index,this.selected)+'<div class="kpis">'+kpi('Sonnenhöhe',f?f.elevation.toFixed(1)+'°':'—')+kpi('Azimut · 0° Nord',f?f.azimuth.toFixed(1)+'°':'—')+kpi('Sonnenzugewandt',f?.daylight?st.front+' / '+st.total:'Nacht')+kpi('Davon mit Schatten',f?.daylight?st.shaded+' / '+st.front:'—')+kpi('Direktschatten · Fläche',st.mean==null?'—':st.mean.toFixed(1)+' %')+'</div>'+groupRows+'<div class="legend"><span>Direktlicht</span><span class="gradient"></span><span>Schatten</span><span>Violett: Sonne hinter Paneelebene</span><span class="marker">◆ DSM-Höhenpunkt</span>'+(this.trees?'<span style="color:#86c58a">● Baumkrone · schematisch, Kandidat mit gestricheltem Fußabdruck</span>':'')+'</div>'+(sel?'<div class="detail"><strong>'+esc(sel[0].groupName+' · '+sel[0].label)+'</strong> · '+(sel[1]?.shade==null?'Kein direktes Licht':!sel[1].front?'Sonne hinter Modulebene':sel[1].shade.toFixed(1)+' % Direktschatten')+' · Datenabdeckung '+(sel[1]?Math.round(sel[1].coverage*100)+' %':'—')+(sel[1]?.limiter?' · DSM-Hindernis ca. '+sel[1].limiter.distance_m.toFixed(1)+' m entfernt, Höhenwinkel '+sel[1].limiter.horizon_deg.toFixed(1)+'°':'')+'</div>':'')+'<div class="note">'+esc(this.sceneData.source)+(this.sceneData.truncated?' · Umgebung gekürzt':'')+'. <details><summary>Wie lese ich die Prognose?</summary>Die Heatmap zeigt geometrisch blockiertes Direktlicht auf sonnenzugewandten Modulen (flächengewichtet), nicht den prozentualen Ertragsverlust. Orange Rauten markieren anonyme DSM-Begrenzungspunkte. Grüne Kronen mit gestricheltem Fußabdruck zeigen Vegetationskandidaten aus amtlichen Sommer-Höhendaten und Luftbild. Die organischen Baumformen, Stämme und Gruppen sind schematisch, nicht vermessen. Bestätigte Kronen sind kräftiger dargestellt. Bestätigte Kronen werfen je nach Jahreszeit Schatten. Gebäudeschatten sind schematisch. Wolkenband von dunkel (klar) bis hell (bedeckt), stündlich interpoliert. Die Kurve zeigt verbleibendes Direktlicht in Türkis und blockiertes in Orange. Stündliche Strahlungsprognose, keine Messung. Diffuslicht beeinflusst den Kontrast. </details>'+(this.trees&&this.sceneData.vegetationAttribution?esc(this.sceneData.vegetationAttribution)+' · ':'')+(!this.sceneData.faces?.length?'Keine Gebäudeflächen verfügbar; nur Module dargestellt.':'')+'</div>')+'</div></ha-card>';
   const on=(id,event,fn)=>root.getElementById(id)?.addEventListener(event,fn);
   on('entry','change',e=>{this.selection=e.target.value;this.sceneData=null;this.frames=[];this.live=null;this.treeStatus='';this.selected='';this.follow=true;this.load();});on('retry','click',()=>this.load());
   for(const [id,delta] of [['left',-30],['right',30]])on(id,'click',()=>{this.angle=(this.angle+delta+360)%360;this.render();});
   for(const [id,delta] of [['out',-.2],['in',.2]])on(id,'click',()=>{this.zoom=clamp(this.zoom+delta,.65,2.4);this.render();});
-  on('reset','click',()=>{this.angle=35;this.zoom=1;this.top=false;this.render();});on('top','click',()=>{this.top=!this.top;this.render();});on('heatmap','click',()=>{this.heatmap=!this.heatmap;this.render();});on('markers','click',()=>{this.markers=!this.markers;this.render();});on('trees','click',()=>{this.trees=!this.trees;this.render();if(this.trees)this.loadTrees();});on('live','click',()=>{this.follow=true;this.index=nearestFrame(this.frames,this.live?.time);this.error='';this.render();this.refreshLive();});
+  on('reset','click',()=>{this.angle=35;this.zoom=1.45;this.top=false;this.render();});on('top','click',()=>{this.top=!this.top;this.render();});on('heatmap','click',()=>{this.heatmap=!this.heatmap;this.render();});on('markers','click',()=>{this.markers=!this.markers;this.render();});on('trees','click',()=>{this.trees=!this.trees;this.render();if(this.trees)this.loadTrees();});on('live','click',()=>{this.follow=true;this.index=nearestFrame(this.frames,this.live?.time);this.error='';this.render();this.refreshLive();});
   // Do not replace the input during a drag. Update the visualization and label
   // immediately, then refresh summaries once the user releases the thumb.
-  on('time','input',e=>{this.follow=false;this.index=Number(e.target.value);const v=root.getElementById('visual');v.innerHTML=makeScene(this.sceneData,this.frame(),this.angle,this.zoom,this.selected,this.visualOptions());root.getElementById('clock').textContent=this.clock(this.frame());for(const line of root.querySelectorAll('.band svg line')){line.setAttribute('x1',this.index);line.setAttribute('x2',this.index);}const badge=root.querySelector('.badge');if(badge)badge.textContent='ZEITVORSCHAU · '+this.clock(this.frame())+(this.frame()?.daylight?'':' · Nacht');});
-  on('time','change',()=>this.render());
-  for(const p of root.querySelectorAll('[data-module]')){const select=()=>{this.selected=p.dataset.module;this.render();};p.addEventListener('click',select);p.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}});}
+  on('time','input',e=>{this.dragging=true;this.follow=false;this.index=Number(e.target.value);const v=root.getElementById('visual');v.innerHTML=makeScene(this.sceneData,this.frame(),this.angle,this.zoom,this.selected,this.visualOptions());root.getElementById('weather').innerHTML=skySummary(this.frame(),sel?[sel[0]]:mods);root.getElementById('clock').textContent=this.clock(this.frame());for(const line of root.querySelectorAll('.band svg line')){line.setAttribute('x1',this.index);line.setAttribute('x2',this.index);}const badge=root.querySelector('.badge');if(badge)badge.textContent='ZEITVORSCHAU · '+this.clock(this.frame())+(this.frame()?.daylight?'':' · Nacht');});
+  on('time','change',()=>{this.dragging=false;this.render();root.getElementById('time')?.focus({preventScroll:true});});
+  for(const p of root.querySelectorAll('[data-module]')){const select=()=>{this.selected=this.selected===p.dataset.module?'':p.dataset.module;this.render();};p.addEventListener('click',select);p.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}});}
   const v=root.getElementById('visual');if(v){let initial=null,moved=false;v.addEventListener('pointerdown',e=>{if(e.button!==0)return;initial=[e.clientX,this.angle];moved=false;});v.addEventListener('pointermove',e=>{if(initial&&Math.abs(e.clientX-initial[0])>7){moved=true;this.angle=(initial[1]+(e.clientX-initial[0])*.65+360)%360;v.innerHTML=makeScene(this.sceneData,this.frame(),this.angle,this.zoom,this.selected,this.visualOptions());}});const end=()=>{if(initial){initial=null;if(moved)this.render();}};v.addEventListener('pointerup',end);v.addEventListener('pointerleave',end);v.addEventListener('pointercancel',end);}
  }
 }

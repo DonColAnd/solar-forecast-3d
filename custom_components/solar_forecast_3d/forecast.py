@@ -49,7 +49,7 @@ def download_weather(site: Site, days: int = 3) -> pd.DataFrame:
         raise ValueError("Forecast days must be 1–7")
     url = WEATHER_URL + "?" + urlencode({
         "latitude": site.latitude, "longitude": site.longitude,
-        "hourly": ",".join(WEATHER_FIELDS), "timezone": "GMT", "forecast_days": days,
+        "hourly": ",".join((*WEATHER_FIELDS, "cloud_cover")), "timezone": "GMT", "forecast_days": days,
     })
     request = Request(url, headers={"User-Agent": "SolarForecast3D/0.1"})
     with urlopen(request, timeout=30) as f:
@@ -57,8 +57,12 @@ def download_weather(site: Site, days: int = 3) -> pd.DataFrame:
     if len(raw) > 2_000_000:
         raise ValueError("Weather response too large")
     body = json.loads(raw)["hourly"]
-    return pd.DataFrame({k: body[k] for k in WEATHER_FIELDS},
+    frame = pd.DataFrame({k: body[k] for k in WEATHER_FIELDS},
                         index=pd.to_datetime(body["time"], utc=True))
+    cloud = body.get("cloud_cover")
+    if isinstance(cloud, list) and len(cloud) == len(frame):
+        frame["cloud_cover"] = pd.to_numeric(cloud, errors="coerce")
+    return frame
 
 
 def compute_forecast(site: Site, array: Array, horizon: Horizon,
@@ -115,3 +119,14 @@ def compute_forecast(site: Site, array: Array, horizon: Horizon,
         "diffuse_dc_loss_wh": diffuse.reshape(-1,12).mean(axis=1),
         "geometric_dc_loss_wh": (direct+diffuse).reshape(-1,12).mean(axis=1),
     }, index=ends - pd.Timedelta(hours=1))
+
+
+def dashboard_weather(frame):
+    """UTC hour ends for radiation, point timestamps for cloud cover."""
+    def value(x, limit):
+        return round(float(x), 2) if pd.notna(x) and 0 <= x <= limit else None
+
+    return [{"time": t.isoformat(), "cloud": value(row.get("cloud_cover"), 100),
+             "dni": value(row["direct_normal_irradiance"], 1600),
+             "dhi": value(row["diffuse_radiation"], 1600)}
+            for t, row in frame.iterrows()]

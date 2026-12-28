@@ -7,7 +7,7 @@ import pytest
 from custom_components.solar_forecast_3d.geo import Site,Horizon,projected_site,GeoDataError
 from custom_components.solar_forecast_3d.layout import Layout
 from custom_components.solar_forecast_3d.shadow_scene import day_times,shadow_frames,parse_scene
-from custom_components.solar_forecast_3d.shading import beam_transmission
+from custom_components.solar_forecast_3d.shading import solar_disc_transmission
 
 SITE=Site(51.19794,6.69236,150)
 AZ=tuple(range(0,360,2))
@@ -37,7 +37,7 @@ def test_day_timeline_dst_and_geometry_consistency():
         a=row["modules"]["M1"]
         if not row["daylight"]:assert a["shade"] is None
         else:
-            expected=np.mean([beam_transmission(x,row["elevation"],row["azimuth"],12) for x in hs])
+            expected=np.mean([solar_disc_transmission(x,row["elevation"],row["azimuth"],12) for x in hs])
             assert a["shade"]==pytest.approx((1-expected)*100,abs=.01)
 
 def test_citygml_roof_wall_ground_and_crs():
@@ -64,3 +64,24 @@ def test_limiter_reports_opaque_recorded_ray_not_tree():
     assert a["limiter"]["horizon_deg"]==45
     assert a["limiter"]["point"][2]==pytest.approx(70,abs=.5)
     assert rows[1]["modules"]["M1"]["limiter"] is None
+
+
+def test_disc_partial_shadow_and_north_wrap():
+    rays = solar_disc_transmission(h(20), [19,20,21,20], [359.99,0,180,360], 6)
+    assert np.allclose(rays, [0,.5,1,.5])
+    assert solar_disc_transmission(h(0), .01, 50, 6) == 1
+
+
+@pytest.mark.parametrize("day,minutes", [(date(2026,3,29),1380), (date(2026,10,25),1500)])
+def test_minute_changes_roundtrip(day, minutes):
+    from custom_components.solar_forecast_3d.shadow_scene import minute_track
+    hs = {"M1": [h(i) for i in range(27)]}
+    rows = minute_track(SITE,layout(),hs,day,"Europe/Berlin",0)
+    assert len(rows)==minutes and len({r["time"] for r in rows})==minutes
+    expected = shadow_frames(SITE,layout(),hs,day_times(day,"Europe/Berlin"),0)
+    state = {}
+    for i, row in enumerate(rows):
+        state.update(row["changes"])
+        if i%5==0:
+            assert state==expected[i//5]["modules"]
+    assert sum(bool(r["changes"]) for r in rows)<minutes//2
