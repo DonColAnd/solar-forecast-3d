@@ -1,0 +1,55 @@
+<!doctype html><meta charset="utf-8"><title>Shadow renderer smoke test</title>
+<style>body{background:#172331;color:#e6edf5;font:15px system-ui;margin:16px}#result{position:sticky;top:0;padding:12px;background:#1a493b;white-space:pre-wrap;z-index:10}</style>
+<div id="result">Starting renderer smoke test…</div><sf3d-sun-map id="sunmap"></sf3d-sun-map>
+<script type="module">
+import {mapCSS} from '/solar_forecast_3d/module-studio.js?v=0.1.0-alpha.20';
+document.head.append(Object.assign(document.createElement('style'),{textContent:mapCSS}));
+const result=document.querySelector('#result'),m=document.querySelector('#sunmap');
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const b64=values=>{const bytes=new Uint8Array(values.buffer);let str='';for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(str)};
+const n=640,scale=8,base=40,solid=new Uint16Array(n*n),canopy=new Uint16Array(160*160);
+const roof=[[-6,-6,48],[6,-6,48],[6,6,48],[-6,6,48]];
+for(let i=0;i<n;i++)for(let j=0;j<n;j++){
+ const x=(j+.5-n/2)/scale,y=(n/2-i-.5)/scale;
+ if(Math.abs(x)<6&&Math.abs(y)<6)solid[i*n+j]=800;
+ if(x>9&&x<15&&y>-10&&y<0)solid[i*n+j]=1050;
+}
+for(let i=0;i<160;i++)for(let j=0;j<160;j++){
+ const x=(j+.5-80)/2,y=(80-i-.5)/2;
+ if((x-8)**2+(y+8)**2<16)canopy[i*160+j]=120;
+}
+const modules=Array.from({length:23},(_,i)=>({id:'M'+i,x:-4.6+(i%6)*1.75,y:-4.5+Math.floor(i/6)*2.65,z:48.6,width:1.55,height:1.8,tilt:10,azimuth:180,mppt:i<12?1:2}));
+const scene={surface:{n,scale,base,solid:b64(solid),canopy:b64(canopy),rows:Array.from({length:160},(_,i)=>i*4),cols:Array.from({length:160},(_,i)=>i*4),roofs:[roof]},layout:{modules,obstacles:[]},bearing:0,timezone:'Europe/Berlin'};
+const photo=document.createElement('canvas');photo.width=photo.height=400;
+const pc=photo.getContext('2d');pc.fillStyle='#809278';pc.fillRect(0,0,400,400);pc.fillStyle='#a5a4a4';pc.fillRect(170,170,60,60);pc.fillStyle='#8c8b83';pc.fillRect(245,200,30,50);
+const frames=Array.from({length:35},(_,i)=>({time:new Date(Date.UTC(2026,11,28,8,i*10)).toISOString(),azimuth:125+i*2.7,elevation:8+Math.sin(i/34*Math.PI)*18,daylight:true,modules:Object.fromEntries(modules.map((p,j)=>[p.id,{front:true,shade:50,samples:btoa(String.fromCharCode(...Array.from({length:27},(_,k)=>k<13?0:100)))}]))}));
+const now={...frames[0],weather:Array.from({length:12},(_,i)=>({time:new Date(Date.UTC(2026,11,28,7+i)).toISOString(),cloud:100,dni:0,dhi:130}))};
+const host={dashboard:true,id:'synthetic',view:16,photoEnabled:true,photo:{half_extent_m:40,data_url:photo.toDataURL('image/jpeg')},reason:e=>e.message||String(e),_hass:{callWS:async({type})=>type.endsWith('/local_surface')?scene:type.endsWith('/shadow_now')?now:{date:'2026-12-28',frames}}};
+try{
+ await m.load(host);
+ const baseNode=m.querySelector('#mapPhoto image'),canvas=m.querySelector('#mapPixels'),slider=m.querySelector('[aria-label=Uhrzeit]');
+ assert(baseNode&&canvas&&slider,'Missing layers or slider');
+ const alpha=canvas.getContext('2d').getImageData(0,0,850,850).data;
+ assert(alpha.some((v,i)=>i%4===3&&v>170),'Solid and module shadows are not rendered');
+ const times=[];
+ for(const i of [3,9,16,22,29]){
+  slider.value=i;
+  const start=performance.now();
+  slider.dispatchEvent(new Event('input',{bubbles:true}));
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  times.push(Math.round(performance.now()-start));
+  assert(baseNode===m.querySelector('#mapPhoto image')&&canvas===m.querySelector('#mapPixels'),'Static layers were recreated');
+  assert(m.index===i,'Slider index did not update');
+ }
+ slider.dispatchEvent(new Event('change',{bubbles:true}));await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ assert(m.masks.get('M0').length===1800,'Refined mask missing');
+ assert(m.querySelector('#status').textContent.includes('100 % bewölkt'),'Cloud fixture missing');
+ m.querySelector('#tilt').click();
+ await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ const oblique=m.querySelector('#oblique');
+ assert(oblique.style.display==='block'&&oblique.width===960,'3D view failed');
+ m.querySelector('#tilt').click();await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+ assert(baseNode===m.querySelector('#mapPhoto image'),'Mode switch recreated photo');
+ result.textContent='PASS · 23 modules · 100% cloud · stable photo/canvas · refined masks · 3D\nInteractive input to next rendered frame (ms): '+times.join(', ');
+}catch(e){result.style.background='#6d2222';result.textContent='FAIL: '+(e.stack||e.message);}
+</script>

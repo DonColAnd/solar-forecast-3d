@@ -303,3 +303,13 @@ Where the local dataset cannot be built, the original DOM1 model remains
 available and the new map reports unavailable. Model-specific forecast and
 learning archives are separate; historical Alpha 16 archives remain on disk.
 No device control, EVCC or Helios changes. See [technical notes](docs/Hinweise.txt).
+
+
+### Alpha 20: smoother shadow rendering
+The orthophoto stays mounted throughout playback. A persistent Canvas overlay
+composites the complete frame offscreen, without recreating encoded image
+elements. Slider input is coalesced to animation frames; during movement the
+display uses interpolated 27-point samples and a reduced terrain raster,
+then resolves the full 30 × 60 panel mask when idle. Geometric shade remains
+visible even with full cloud cover; irradiance still uses the weather data.
+This is visual only: the physical forecast and learning history are unchanged.

@@ -43,3 +43,20 @@ assert.ok(mask[14]>mask[15]&&mask[14]<1&&mask[15]>0);
 assert.equal(mask.reduce((a,b)=>a+b)/mask.length,.5);
 assert.ok(panelMask({},0,api,raster,{front:true,shade:75}).every(t=>t===.25));
 console.log('PASS 30 x 60 panel mask, edge smoothing, far-field fallback and mean');
+
+// Alpha 20: the quick preview avoids ray tracing but keeps the forecast mean.
+// The display transfer curve strengthens partial shadows without changing energy values.
+const {visualShade}=await import('data:text/javascript;base64,'+src.toString('base64'));
+assert.equal(visualShade(1),0);
+assert.equal(visualShade(0),1);
+assert.ok(visualShade(.68)>.5);
+let fastTraces=0;
+const fastRaster={...raster,trace:()=>{fastTraces++;throw Error('Interactive mode must not ray trace panels')}};
+const fastMask=panelMask({},0,api,fastRaster,{front:true,shade:75},true);
+assert.equal(fastTraces,0);
+assert.equal(fastMask.length,1800);
+assert.ok(Math.abs(fastMask.reduce((a,b)=>a+b)/fastMask.length-.25)<1e-6);
+assert.ok(panelMask({},0,api,fastRaster,{front:true,shade:0}).every(t=>t===1));
+assert.ok(panelMask({},0,api,fastRaster,{front:true,shade:100}).every(t=>t===0));
+assert.doesNotMatch(src.toString('utf8'),/toDataURL\(/);
+console.log('PASS stable canvas rendering, geometric shadow contrast and inexpensive interactive mask');

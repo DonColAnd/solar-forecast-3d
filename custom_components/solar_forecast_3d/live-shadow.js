@@ -518,7 +518,7 @@ class ShadowDashboard extends HTMLElement {
   }
   const ask=(type,id,more={})=>this._hass.callWS({type:'solar_forecast_3d/'+type,...(id?{entry_id:id}:{}),...more});
   try{
-   const [ui,entries]=await Promise.all([import('/solar_forecast_3d/module-studio.js?v=0.1.0-alpha.19'),ask('shadow_sites')]);
+   const [ui,entries]=await Promise.all([import('/solar_forecast_3d/module-studio.js?v=0.1.0-alpha.20'),ask('shadow_sites')]);
    if(tag!==this.serial)return;
    this.anchor||=entries[0]?.entry_id;
    const near=nearbySites(entries,this.anchor);
