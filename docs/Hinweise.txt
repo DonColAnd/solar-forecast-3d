@@ -1,12 +1,12 @@
-Solar Forecast 3D · Schattenkarte 2 · Alpha 17
-Vollständiges Update zur bisherigen Alpha 16. Keine privaten Geodaten im Repository.
+Solar Forecast 3D · Schattenkarte 2 · Alpha 19
+Vollständiges Update zur bisherigen Alpha 17. Keine privaten Geodaten im Repository.
 
-Vor Installation Home-Assistant-Backup anlegen und vorhandene Version prüfen. Über Marketplace/HACS auf v0.1.0-alpha.17 aktualisieren und Home Assistant neu starten. Im Module Studio gespeicherte Anlage wählen und „Schattenkarte“ öffnen. Zum Zurücksetzen die vorherige Alpha 16 installieren. Die alten Lernarchive werden nicht gelöscht.
+Vor Installation Home-Assistant-Backup anlegen und vorhandene Version prüfen. Über Marketplace/HACS auf v0.1.0-alpha.19 aktualisieren und Home Assistant neu starten. Im Module Studio gespeicherte Anlage wählen und „Schattenkarte“ öffnen. Zum Zurücksetzen die zuvor installierte Version installieren. Die alten Lernarchive werden nicht gelöscht.
 
 Technik
 Die Integration verwendet die gespeicherten Anlagenkoordinaten, Modulgeometrien, MPPT-Zuordnungen und manuellen Hindernisse. Beim ersten Laden entstehen zusätzliche NRW-Abfragen für LoD2, DGM1, nDOM50 und DOP RGBI. Umgebungsdaten verbleiben im Arbeitsspeicher. Bei nicht verfügbaren Geodaten nutzt die Prognose den bisherigen DOM1-Pfad, die neue Ansicht zeigt eine Fehlermeldung. Für das neue Modell werden separate Horizont-, Lern- und Wettervergleichsspeicher angelegt. Bestehende Lernarchive werden nicht in den neuen Lauf übernommen. Neue Berechnungen können auf schwacher Hardware länger dauern.
 
-Lokale Dachflächen im Quadrat von 80 m Seitenlänge, Höhenraster in 12,5-cm-Schritten entlang der LoD2-Ebenen, Originalauflösung der Kronenhöhen 50 cm und des Bodens 1 m. Außerhalb des Modells wirkt DOM1 bis zum konfigurierten Radius auf die Modulberechnung. Kleinere Dachaufbauten fehlen ohne explizite Geometrie. Die 3D-Ansicht im Reiter Schattenkarte ist eine Projektion des Höhenrasters mit vereinfachten senkrechten Seiten. Das bisherige separate Live-Shadow-Dashboard behält seine eigene Umgebungsdarstellung.
+Lokale Dachflächen im Quadrat von 80 m Seitenlänge, Höhenraster in 12,5-cm-Schritten entlang der LoD2-Ebenen, Originalauflösung der Kronenhöhen 50 cm und des Bodens 1 m. Außerhalb des Modells wirkt DOM1 bis zum konfigurierten Radius auf die Modulberechnung. Kleinere Dachaufbauten fehlen ohne explizite Geometrie. Die 3D-Ansicht im Reiter Schattenkarte ist eine Projektion des Höhenrasters mit vereinfachten senkrechten Seiten. Die vorhandene Live-Shadow-Karte startet direkt mit dem Luftbild. Die frühere Ansicht bleibt unter „Detailanalyse“ erreichbar. Die Darstellung verwendet 30 × 60 Abtastpunkte je Modul. Bei mehr als 12 Prozentpunkten Abweichung vom Prognosemodell wird dessen Raster interpoliert. Die mittlere Lichtdurchlässigkeit folgt dem Prognosewert.
 
 Für die Direktstrahlung verwenden Modulprognose und Schattenkarte dieselben 27 Prüfpunkte, 2°-Horizonte und zwölf Sonnenstrahlen pro Punkt. Die Flächen zwischen den Modulen nutzen direktes Raymarching im selben lokalen Höhenfeld. Flächen können an Kanten leicht abweichen. Die diffuse Himmelsstrahlung berücksichtigt keine zusätzliche automatische Kronendämpfung. Monatliche Direktlichtdurchlässigkeit der geschätzten Kronen in Prozent von Januar bis Dezember
 68, 68, 60, 38, 16, 12, 12, 12, 16, 33, 56, 68.
