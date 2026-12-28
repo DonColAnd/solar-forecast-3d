@@ -10,3 +10,9 @@ test = ["pytest>=8"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.setuptools.packages.find]
+include = ["custom_components.solar_forecast_3d*"]
+
+[tool.setuptools.package-data]
+"custom_components.solar_forecast_3d" = ["*.js", "*.json", "translations/*.json"]
