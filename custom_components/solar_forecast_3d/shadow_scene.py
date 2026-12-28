@@ -23,8 +23,8 @@ from .roofs import BoundedXML, GML, MAX_TILE_BYTES, tile_urls
 from .shading import solar_disc_transmission
 
 SCENE_RADIUS = 42.
-MAX_FACES = 550
-MAX_VERTICES = 16000
+MAX_FACES = 1800
+MAX_VERTICES = 30000
 STEP_MINUTES = 5
 SURFACES = {"RoofSurface": "roof", "WallSurface": "wall", "GroundSurface": "ground"}
 

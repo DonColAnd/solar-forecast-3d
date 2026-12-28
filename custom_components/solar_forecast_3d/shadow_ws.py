@@ -64,7 +64,7 @@ async def scene(hass,connection,msg):
         connection.send_error(msg["id"],"scene_unavailable",str(exc))
 
 
-@websocket_api.websocket_command({"type":"solar_forecast_3d/shadow_day",vol.Optional("minutes", default=False):bool,vol.Required("entry_id"):str})
+@websocket_api.websocket_command({"type":"solar_forecast_3d/shadow_day",vol.Optional("date"):str,vol.Optional("minutes", default=False):bool,vol.Required("entry_id"):str})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def day(hass,connection,msg):
@@ -72,6 +72,10 @@ async def day(hass,connection,msg):
         c=_coordinator(hass,msg["entry_id"])
         tz=hass.config.time_zone
         date=datetime.now(ZoneInfo(tz)).date()
+        if "date" in msg:
+            date = datetime.strptime(msg["date"], "%Y-%m-%d").date()
+            if not 2000 <= date.year <= 2100:
+                raise ValueError("Datum außerhalb 2000–2100")
         if msg.get("minutes"):
             cache = getattr(c, "minute_cache", None)
             if not cache or cache[0] != date:
@@ -104,6 +108,20 @@ async def live(hass,connection,msg):
         connection.send_error(msg["id"],"shadow_unavailable",str(exc))
 
 
+@websocket_api.websocket_command({"type":"solar_forecast_3d/local_surface",vol.Required("entry_id"):str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def local_surface(hass,connection,msg):
+    try:
+        c=_coordinator(hass,msg["entry_id"])
+        if not getattr(c,"local_surface",None):
+            raise ValueError("Keine vollständigen NRW-Daten. Prognose verwendet DOM1.")
+        _,_,bearing=await hass.async_add_executor_job(projected_site,c.site)
+        connection.send_result(msg["id"],dict(surface=c.local_surface[0],layout=c.layout.geometry_json(),
+            timezone=hass.config.time_zone,bearing=bearing))
+    except (ValueError,TypeError) as e:
+        connection.send_error(msg["id"],"surface_unavailable",str(e))
+
 def register_shadow(hass):
-    for fn in (sites,scene,day,live):
+    for fn in (sites,scene,day,live,local_surface):
         websocket_api.async_register_command(hass,fn)

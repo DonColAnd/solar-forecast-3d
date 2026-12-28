@@ -30,7 +30,7 @@ def fake_services():
     index = pd.date_range(end - pd.Timedelta(hours=1), periods=48, freq="h")
     weather = pd.DataFrame({"direct_normal_irradiance": 500., "diffuse_radiation": 100., "shortwave_radiation": 400., "temperature_2m": 5., "cloud_cover": 64.}, index=index)
     horizon = Horizon(tuple(range(0, 360, 10)), (10.,) * 36, 50., 150, 1.)
-    with patch("custom_components.solar_forecast_3d.coordinator.build_horizon", return_value=horizon), patch("custom_components.solar_forecast_3d.coordinator.download_weather", return_value=weather):
+    with patch("custom_components.solar_forecast_3d.coordinator.load_local",return_value=None), patch("custom_components.solar_forecast_3d.coordinator.build_horizon", return_value=horizon), patch("custom_components.solar_forecast_3d.coordinator.download_weather", return_value=weather):
         yield
 
 @pytest.mark.asyncio
@@ -149,6 +149,14 @@ async def test_module_studio_admin_ws_save_and_forecast(hass,enable_custom_integ
             ans = await ws("shadow_day", entry_id=entry.entry_id, minutes=True)
             assert ans["success"] and len(ans["result"]["frames"]) in (1380,1440,1500)
             assert set(ans["result"]["frames"][0]["changes"]) == {"M1","M2"}
+            ans=await ws('local_surface',entry_id=entry.entry_id);assert not ans['success']
+            ans=await ws('shadow_day',entry_id=entry.entry_id,minutes=True,date='2026-03-29')
+            assert ans['success'] and ans['result']['date']=='2026-03-29'
+            assert len(ans['result']['frames']) in (1380,1440)
+            ans=await ws('shadow_day',entry_id=entry.entry_id,minutes=True,date='1900-01-01');assert not ans['success']
+            await readonly.send_json_auto_id({'type':'solar_forecast_3d/local_surface','entry_id':entry.entry_id})
+            ans=await readonly.receive_json();assert not ans['success']
+
             await readonly.send_json_auto_id({'type':'solar_forecast_3d/shadow_sites'});ans=await readonly.receive_json();assert not ans['success']
             for command in ('shadow_scene','shadow_day','shadow_now'):
                 await readonly.send_json_auto_id({'type':'solar_forecast_3d/'+command,'entry_id':entry.entry_id});ans=await readonly.receive_json();assert not ans['success']

@@ -65,6 +65,10 @@ def beam_transmission(horizon, elevation, azimuth, months, *, point=None, obstac
     """Continuous solar angles against interpolated DOM plus exact manual rays."""
     e=np.asarray(elevation,dtype=float)
     result=((e>0)&(e>horizon.angle_at(azimuth))).astype(float)
+    if getattr(horizon,'canopy_degrees',None) is not None:
+        crown=np.interp(azimuth,horizon.azimuth_degrees,horizon.canopy_degrees,period=360)
+        through=np.take([.68,.68,.60,.38,.16,.12,.12,.12,.16,.33,.56,.68],np.asarray(months,dtype=int)-1)
+        result*=np.where(e<=crown,through,1.)
     for obj in obstacles:
         result*=obj.beam_transmission(point,e,azimuth,months,bearing)
     return result

@@ -282,3 +282,16 @@ physical PV geometry and electrical simulation, and are archived before
 independent meter observations. Short-lead and day-ahead matched error
 metrics never substitute missing data; the existing forecast provider
 remains unchanged. [Setup and evaluation details](docs/weather-comparison.md).
+
+
+### Alpha 17: Module Studio shadow map (experimental)
+Adds the separate *Schattenkarte* tab with a date and minute slider, orthophoto,
+3D height-field view, per-panel direct-light transmission, and weather context.
+For configured module layouts the local model combines official NRW LoD2 roof
+planes, terrain (DGM1), relative surface heights (nDOM50), and RGBI vegetation
+evidence in an 80 m square. Unknown raised objects remain opaque; automatic
+canopy transmission is a seasonal assumption, not measured leaf cover.
+Where the local dataset cannot be built, the original DOM1 model remains
+available and the new map reports unavailable. Model-specific forecast and
+learning archives are separate; historical Alpha 16 archives remain on disk.
+No device control, EVCC or Helios changes. See [technical notes](docs/Hinweise.txt).

@@ -101,7 +101,7 @@ def validate_extent(site:Site,layout:Layout):
     if site.radius_m+margin>1000:raise ValueError("Reduce scan radius or layout extent to stay under 1000 m")
     return margin
 
-def geometry_horizons(site:Site,layout:Layout,*,data:bytes|None=None):
+def geometry_horizons(site:Site,layout:Layout,*,data:bytes|None=None,local=None):
     """Native 1 m raster, 27 points/module, exact cell crossing, 2° rays."""
     x,y,bearing=projected_site(site)
     margin=validate_extent(site,layout)
@@ -109,10 +109,18 @@ def geometry_horizons(site:Site,layout:Layout,*,data:bytes|None=None):
     result={}
     grid,transform=read_surface_grid(download_surface(expanded) if data is None else data)
     grid=prepare_surface(grid)
+    if local is not None:
+        from .local_surface import local_profile,R
+        # The local model replaces the inner DOM (do not double-count foliage).
+        rr,cc=np.indices(grid.shape,sparse=True)
+        wx,wy=transform@(cc+.5,rr+.5)
+        grid=np.where((abs(wx-x)<R-.5)&(abs(wy-y)<R-.5),-999.,grid)
     for m in layout.modules:
         hs=[]
         for px,py,pz in sample_points(m,bearing).reshape(-1,3):
             point=Site(site.latitude,site.longitude,site.radius_m,float(pz),site.exclusion_m)
             hs.append(horizon_from_grid(grid,transform,x+px,y+py,point,bearing,azimuth_step=HORIZON_AZIMUTH_STEP,prepared=True))
+            if local is not None:
+                hs[-1]=local_profile(hs[-1],local,px,py,pz,bearing,site.radius_m,layout.obstacles)
         result[m.id]=hs
     return result

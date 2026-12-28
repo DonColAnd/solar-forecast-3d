@@ -52,7 +52,12 @@ class Horizon:
     source: str = PROVIDER
     limiting_distance_m: tuple[float,...] | None = None
 
+    canopy_degrees: tuple[float,...] | None = None
+
     def __post_init__(self):
+        if self.canopy_degrees is not None and (len(self.canopy_degrees)!=len(self.azimuth_degrees) or
+                not all(0<=v<=90 for v in self.canopy_degrees)):
+            raise ValueError("Invalid canopy profile")
         az = self.azimuth_degrees
         el = self.elevation_degrees
         if not az or len(az) != len(el) or az[0] != 0:
