@@ -154,10 +154,7 @@ class RoofRaster{
   const ctx=canvas.getContext('2d'),img=ctx.createImageData(w,w),rgba=img.data;
   const dx=Math.sin(rad(angle)),dy=-Math.cos(rad(angle)),rise=Math.tan(rad(elevation))/scale;
   const leaf=[.68,.68,.60,.38,.16,.12,.12,.12,.16,.33,.56,.68][month-1];
-  const shift=(n-w)/2;
-  for(let i=0;i<w;i++)for(let j=0;j<w;j++){
-   const x=j+shift,y=i+shift,p=y*n+x,idx=(i*w+j)*4;
-   const tree=crown[p]>0,origin=tree?crown[p]:z[p];
+  this.trace=(x,y,origin)=>{
    let light=1;
    for(let d=1.6,h=origin+d*rise;h<max;d++,h+=rise){
     const u=x+.5+dx*d,t=y+.5+dy*d;
@@ -176,6 +173,13 @@ class RoofRaster{
     const on=o.kind==='evergreen'||(lo<=hi?month>=lo&&month<=hi:month>=lo||month<=hi);
     light*=o.kind==='solid'?0:(on?o.leaf_on_transmission:o.leaf_off_transmission)??1;
    }
+   return light;
+  };
+  const shift=(n-w)/2;
+  for(let i=0;i<w;i++)for(let j=0;j<w;j++){
+   const x=j+shift,y=i+shift,p=y*n+x,idx=(i*w+j)*4;
+   const tree=crown[p]>0,origin=tree?crown[p]:z[p];
+   const light=this.trace(x,y,origin);
    const shade=(1-light)*contrast;
    if(relief){
     const height=origin-this.base;
@@ -192,7 +196,74 @@ class RoofRaster{
   return `<image href="${canvas.toDataURL()}" x="${-a}" y="${-a}" width="${2*a}" height="${2*a}"/>`;
  }
 }
-const mapCSS=`
+// The local mask resolves the projected shadow across the panel plane.
+// Electrical sampling and the reported percentage remain server values.
+export function panelMask(m,b,api,raster,reading){
+ const W=30,H=60,out=new Float32Array(W*H);
+ if(!reading?.front){out.fill(.39);return out}
+ const P=(u,v)=>api.panelPoint(m,b,u,v),p=P(-.5,-.5);
+ const du=P(.5,-.5).map((v,i)=>(v-p[i])/W),dv=P(-.5,.5).map((v,i)=>(v-p[i])/H);
+ let sum=0;
+ for(let j=0;j<H;j++)for(let i=0;i<W;i++){
+  const u=i+.5,v=j+.5;
+  const light=raster.trace((p[0]+u*du[0]+v*dv[0])*raster.scale+raster.n/2-.5,
+    raster.n/2-(p[1]+u*du[1]+v*dv[1])*raster.scale-.5,p[2]+u*du[2]+v*dv[2]);
+  sum+=light;out[j*W+i]=light;
+ }
+ // Far-field DSM and the solar disc may reveal a shadow outside the local tile.
+ // Preserve that evidence with continuous interpolation of the server grid.
+ const target=1-reading.shade/100;
+ if(Math.abs(sum/out.length-target)>.12){
+  const cells=api.panelCells(m,b,reading.samples),nx=cells.length/3;
+  if(nx){
+   const cell=(x,y)=>cells[Math.max(0,Math.min(nx-1,x))*3+Math.max(0,Math.min(2,y))].transmission/100;
+   for(let j=0;j<H;j++)for(let i=0;i<W;i++){
+    const u=(i+.5)*nx/W-.5,v=(j+.5)*3/H-.5,x=Math.floor(u),y=Math.floor(v);
+    const row=k=>cell(x,k)*(1-u+x)+cell(x+1,k)*(u-x);
+    out[j*W+i]=row(y)*(1-v+y)+row(y+1)*(v-y);
+   }
+  }
+ }
+ // Small separable penumbra filter, followed by mean alignment to the forecast.
+ const tmp=new Float32Array(out.length);
+ sum=0;
+ for(let i=0;i<out.length;i++)tmp[i]=(out[i%W?i-1:i]+2*out[i]+out[i%W===W-1?i:i+1])/4;
+ for(let i=0;i<out.length;i++){
+  out[i]=(tmp[i<W?i:i-W]+2*tmp[i]+tmp[i<out.length-W?i+W:i])/4;
+  sum+=out[i];
+ }
+ const mean=sum/out.length;
+ if(Number.isFinite(target)&&target>=0&&target<=1&&mean!==target){
+  for(let i=0;i<out.length;i++)out[i]=mean>target?out[i]*target/mean:1-(1-out[i])*(1-target)/(1-mean);
+ }
+ return out;
+}
+function drawTexture(canvas,mask,heat,beam,diff,known,base,visible){
+ const ctx=canvas.getContext('2d'),img=ctx.createImageData(30,60);
+ const colors=base?.match(/[0-9a-f]{2}/gi)?.map(x=>parseInt(x,16));
+ for(let k=0;k<mask.length;k++){
+  if(visible&&!visible(k))continue;
+  const t=mask[k],i=k*4;
+  if(heat){
+   const hue=(215-175*Math.min(1,(beam*t+diff)/(known?1000:1)))/60;
+   const channel=n=>Math.round(255*(.47-.3854*Math.max(-1,Math.min((n+hue)%6-1,4-(n+hue)%6,1))));
+   img.data.set([channel(0),channel(4),channel(2),255],i);
+  }else{
+   const a=.88*(1-t);
+   for(let j=0;j<3;j++)img.data[i+j]=colors?colors[j]*(1-a)+[4,21,43][j]*a:[4,21,43][j];
+   img.data[i+3]=colors?255:Math.round(255*a);
+  }
+ }
+ ctx.putImageData(img,0,0);
+}
+function textureCanvas(){
+ const canvas=document.createElement('canvas');canvas.width=30;canvas.height=60;return canvas;
+}
+function panelColor(m){
+ return m.groupIndex>0?['#d98a35','#459c83','#cb6497'][m.groupIndex-1]:['#168ab9','#9461bf','#278575','#b36a25'][(m.mppt-1)%4]||'#168ab9';
+}
+
+export const mapCSS=`
 #sunmap{background:#101f2d;color:#eef6ff;border-radius:16px;padding:14px;max-width:740px;margin:auto;font:14px system-ui}
 #sunmap .bar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:6px 0}
 #sunmap button,#sunmap input{color:white;background:#20384b;border:1px solid #405669;padding:8px;border-radius:9px;font:inherit;color-scheme:dark;cursor:pointer}
@@ -255,25 +326,26 @@ function renderOblique(view,target){
  const source=view.frames[view.index].modules;
  for(const m of s.layout.modules){
   const a=source[m.id];
-  for(const c of view.api.panelCells(m,s.bearing,a?.samples)){
-   const mid=c.points[0].map((p,i)=>(p+c.points[2][i])/2);
-   if(!visible(mid))continue;
-   ctx.beginPath();for(const p of c.points)ctx.lineTo(...project(p));ctx.closePath();
-   ctx.fillStyle=m.mppt===1?'#168ab9':'#9461bf';ctx.fill();
-   ctx.fillStyle='rgba(4,21,43,'+(a?.front?.88*(1-c.transmission/100):.62)+')';ctx.fill();
-   ctx.strokeStyle='#e7fcff99';ctx.lineWidth=.68;ctx.stroke()
-  }
+  if(!a?.samples)continue;
+  const P=(u,v)=>view.api.panelPoint(m,s.bearing,u,v);
+  const [A,B,C]=[P(-.5,-.5),P(.5,-.5),P(-.5,.5)].map(project);
+  const tex=view.texture;
+  drawTexture(tex,view.masks.get(m.id),false,0,0,false,panelColor(m),
+    k=>visible(P((k%30+.5)/30-.5,(Math.floor(k/30)+.5)/60-.5)));
+  ctx.save();
+  ctx.transform(B[0]-A[0],B[1]-A[1],C[0]-A[0],C[1]-A[1],A[0],A[1]);
+  ctx.drawImage(tex,.015,.015,.97,.97);ctx.restore();
  }
 }
 
 class SunMap extends HTMLElement{
  disconnectedCallback(){clearInterval(this.timer);this.timer=null}
  async load(host,date){
-  this.host=host;const serial=this.serial=(this.serial||0)+1;host.view=Math.max(5,Math.min(24,host.view));this.frames=null;this.mode??=0;this.clouds??=true;
+  this.host=host;this.follow=!date;this.texture??=textureCanvas();const serial=this.serial=(this.serial||0)+1;host.view=Math.max(5,Math.min(24,host.view));this.frames=null;this.mode??=0;this.clouds??=true;
   this.disconnectedCallback();this.textContent='Sonnenlauf wird berechnet …';
   const ask=(type,extra={})=>host._hass.callWS({type:'solar_forecast_3d/'+type,entry_id:host.id,...extra});
   try{
-   const [api,scene,day,now]=await Promise.all([import('/solar_forecast_3d/live-shadow.js'),ask('local_surface'),ask('shadow_day',{minutes:true,...(date?{date}:{})}),ask('shadow_now')]);
+   const [api,scene,day,now]=await Promise.all([import('/solar_forecast_3d/live-shadow.js?v=0.1.0-alpha.19'),ask('local_surface'),ask('shadow_day',{minutes:true,...(date?{date}:{})}),ask('shadow_now')]);
    if(this.serial!==serial)return;
    this.raster=new RoofRaster(scene);this.api=api;this.scene=scene;this.date=day.date;this.nightPreview=!date&&!now.daylight;
    let modules={};
@@ -307,10 +379,10 @@ class SunMap extends HTMLElement{
   q('#cloud').onclick=()=>{this.clouds=!this.clouds;this.build()};
   q('#today').onclick=()=>this.load(this.host);
   q('[type=date]').onchange=e=>{if(e.target.validity.valid)this.load(this.host,e.target.value)};
-  q('[aria-label=Uhrzeit]').oninput=e=>{this.index=+e.target.value;this.paint()};
+  q('[aria-label=Uhrzeit]').oninput=e=>{this.follow=false;this.index=+e.target.value;this.paint()};
   q('#play').onclick=()=>{
    if(this.timer){this.disconnectedCallback();q('#play').textContent='▶';return}
-   q('#play').textContent='Ⅱ';this.timer=setInterval(()=>{this.index=(this.index+4)%this.frames.length;this.paint()},160)
+   this.follow=false;q('#play').textContent='Ⅱ';this.timer=setInterval(()=>{this.index=(this.index+4)%this.frames.length;this.paint()},160)
   };
   for(const [id,k] of [['plus',.8],['minus',1.25]])q('#'+id).onclick=()=>{this.host.view=Math.min(24,Math.max(5,this.host.view*k));this.paint()};
   this.paint()
@@ -320,7 +392,7 @@ class SunMap extends HTMLElement{
   const q=x=>this.querySelector(x),svg=q('svg'),time=i=>this.clock.format(new Date(this.frames.at(i).time));
   const photo=h.photoEnabled&&aerialPlacement(h.photo),cloud=sky.cloud;
   q('#hour').textContent=time(this.index);q('[aria-label=Uhrzeit]').value=this.index;
-  q('#status').textContent=(this.nightPreview?'Nacht · Tagesvorschau · ':'')+'☀ '+num(f.elevation)+'° Höhe  ·  '+num(f.azimuth,0)+'° Azimut  ·  '+(cloud==null?'Geometrie ohne Wetter':num(cloud,0)+' % bewölkt')+'  ·  '+time(0)+' – '+time(-1);
+  q('#status').textContent=(this.nightPreview?'Nacht · Tagesvorschau · ':this.follow&&h.dashboard?'Live · ':'')+'☀ '+num(f.elevation)+'° Höhe  ·  '+num(f.azimuth,0)+'° Azimut  ·  '+(cloud==null?'Geometrie ohne Wetter':num(cloud,0)+' % bewölkt')+'  ·  '+time(0)+' – '+time(-1);
   svg.setAttribute('viewBox',[-v,-v,2*v,2*v].join(' '));
   const pts=p=>p.map(([x,y])=>x+','+(-y)).join(' ');
   let html=photo?`<image href="${esc(h.photo.data_url)}" x="${photo.x}" y="${photo.y}" width="${photo.width}" height="${photo.height}" style="filter:contrast(.62) brightness(1.21) saturate(.65)"/>`:'';
@@ -343,19 +415,28 @@ class SunMap extends HTMLElement{
   }
   if(this.clouds&&cloud!=null)html+=`<rect x="-80" y="-80" width="160" height="160" fill="#293d5c" opacity="${cloud*.003}"/>`;
   const known=sky.dni!=null&&sky.dhi!=null;
-  let hit=0,front=0;const readings=f.modules;
+  let hit=0,front=0;const readings=f.modules;this.masks=new Map();
   for(const m of s.layout.modules){
-   const a=readings[m.id],cells=api.panelCells(m,b,a?.samples);
+   const a=readings[m.id];
    if(a?.front){front++;if(a.shade>.1)hit++}
    const incidence=Math.max(0,api.sunVector(f.azimuth,f.elevation).reduce((r,x,i)=>r+x*api.sunVector(m.azimuth,90-m.tilt)[i],0));
    const beam=known?incidence*sky.dni:incidence,diff=known?sky.dhi*(1+Math.cos(rad(m.tilt)))/2:0;
    const loss=beam+diff>0&&a?.shade!=null?a.shade*beam/(beam+diff):null;
    const value=mode===2?(incidence>0?a?.shade:null):a?.shade==null?null:(beam*(1-a.shade/100)+diff);
-   const label=!mode?(v>17?'':m.id):value==null?'–':Math.round(value*(mode===1&&!known?100:1))+(mode===2||!known?'%':'');
-   const color=t=>mode===0?(['#168ab9','#9461bf','#278575','#b36a25'][(m.mppt-1)%4]||'#168ab9'):mode===2?(value==null?'#526276':`hsl(${155-1.55*value} 68% 42%)`):`hsl(${215-175*Math.min(1,(beam*t+diff)/(known?1000:1))} 82% 47%)`;
+   const label=!mode?(v>17?'':(m.label||m.id)):value==null?'–':Math.round(value*(mode===1&&!known?100:1))+(mode===2||!known?'%':'');
+   const color=t=>mode===0?panelColor(m):mode===2?(value==null?'#526276':`hsl(${155-1.55*value} 68% 42%)`):`hsl(${215-175*Math.min(1,(beam*t+diff)/(known?1000:1))} 82% 47%)`;
    const outline=pts(corners(m,b,true));
-   html+=`<g><title>${esc(m.id)} · ${a?.front?num(a.shade)+' % Direktlicht blockiert':'Kein frontales Direktlicht'}</title><polygon points="${outline}" fill="${a?color(1):'#526276'}"/>`;
-   if(mode!==2)for(const c of cells)html+=`<polygon points="${pts(c.points)}" fill="${mode?color(c.transmission/100):'#04152b'}" opacity="${mode?1:a?.front?.88*(1-c.transmission/100):.54}"/>`;
+   html+=`<g><title>${esc(m.groupName?m.groupName+' · '+m.label:m.id)} · ${a?.front?num(a.shade)+' % Direktlicht blockiert':'Kein frontales Direktlicht'}</title><polygon points="${outline}" fill="${a?color(1):'#526276'}"/>`;
+   if(mode!==2&&a?.samples){
+    const mask=panelMask(m,b,api,this.raster,a);
+    this.masks.set(m.id,mask);
+    if(!this.tilt){
+     drawTexture(this.texture,mask,mode===1,beam,diff,known);
+     const [A,B,,C]=corners(m,b,true);
+     const matrix=[B[0]-A[0],A[1]-B[1],C[0]-A[0],A[1]-C[1],A[0],-A[1]].join(' ');
+     html+=`<image width="1" height="1" preserveAspectRatio="none" transform="matrix(${matrix})" href="${this.texture.toDataURL()}"/>`;
+    }
+   }
    html+=`<polygon points="${outline}" stroke="#effaff" stroke-width=".035" fill="none"/><text x="${m.x}" y="${-m.y}" text-anchor="middle" dy=".12" style="font:650 ${v>15?.34:.30}px system-ui;paint-order:stroke;stroke:#122537;stroke-width:.05;fill:white">${esc(label)}</text></g>`
   }
   q('#summary').textContent=hit+' von '+front+' zugewandten Modulen verschattet  ·  '+(s.layout.modules.length-front)+' sonnenabgewandt';
@@ -364,7 +445,7 @@ class SunMap extends HTMLElement{
   q('#oblique').style.display=this.tilt?'block':'none';
   q('#rotation').style.display=this.tilt?'flex':'none';
   if(this.tilt)renderOblique(this,q('#oblique'));
-  q('#legend').textContent=['Dunkle Zellen zeigen abgeschwächtes Direktlicht. Farben markieren die MPPTs.',known?'Blau → Gelb · geschätzte Einstrahlung in W/m² (direkt + diffus)':'Blau → Gelb · relatives Direktlicht zur senkrechten Einstrahlung, ohne Wetter.','Grün → Rot · blockierter Anteil des Direktlichts, kein elektrischer Verlust.'][mode]+(this.tilt?' 3D-Höhenraster, Kronen als Hüllflächen.':' Gelber Pfeil zur Sonne.')+' Grün im Gelände: geschätzte Baumkronen. '+(photo?'Geobasis NRW · LoD2, DGM1, nDOM50, DOP · dl-zero-de/2.0.':'');
+  q('#legend').textContent=['Dunkle Flächen zeigen abgeschwächtes Direktlicht. 30 × 60 Bildpunkte pro Modul, 27 Prüfpunkte für die Prognose.',known?'Blau → Gelb · geschätzte Einstrahlung in W/m² (direkt + diffus)':'Blau → Gelb · relatives Direktlicht zur senkrechten Einstrahlung, ohne Wetter.','Grün → Rot · blockierter Anteil des Direktlichts, kein elektrischer Verlust.'][mode]+(this.tilt?' 3D-Höhenraster, Kronen als Hüllflächen.':' Gelber Pfeil zur Sonne.')+' Grün im Gelände: geschätzte Baumkronen. '+(photo?'Geobasis NRW · LoD2, DGM1, nDOM50, DOP · dl-zero-de/2.0.':'');
  }
 }
 if(!customElements.get('sf3d-sun-map'))customElements.define('sf3d-sun-map',SunMap);

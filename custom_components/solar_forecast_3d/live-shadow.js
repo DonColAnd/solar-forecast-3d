@@ -479,6 +479,110 @@ class LiveShadow extends HTMLElement{
   const v=root.getElementById('visual');if(v){let initial=null,moved=false;v.addEventListener('pointerdown',e=>{if(e.button!==0)return;initial=[e.clientX,this.angle];moved=false;});v.addEventListener('pointermove',e=>{if(initial&&Math.abs(e.clientX-initial[0])>7){moved=true;this.angle=(initial[1]+(e.clientX-initial[0])*.65+360)%360;v.innerHTML=makeScene(this.sceneData,this.frame(),this.angle,this.zoom,this.selected,this.visualOptions());}});const end=()=>{if(initial){initial=null;if(moved)this.render();}};v.addEventListener('pointerup',end);v.addEventListener('pointerleave',end);v.addEventListener('pointercancel',end);}
  }
 }
-if(!customElements.get('solar-forecast-3d-live-shadow'))customElements.define('solar-forecast-3d-live-shadow',LiveShadow);
+// Existing Lovelace card ID now opens the same map used by Module Studio.
+// Keep the original inspector available for diagnostics and sites without LoD2.
+class ShadowDashboard extends HTMLElement {
+ constructor(){super();this.attachShadow({mode:'open'});this.serial=0}
+ setConfig(config){
+  this.config=config||{};this.anchor=this.config.entry_id;
+  this.choice=this.config.combined===false?this.anchor:'all';
+  this.classic=false;this.reset();this.start();
+ }
+ set hass(hass){this._hass=hass;if(this.legacy)this.legacy.hass=hass;this.start()}
+ connectedCallback(){this.start()}
+ disconnectedCallback(){this.reset()}
+ getCardSize(){return 10}
+ reset(){
+  this.serial++;clearInterval(this.clock);this.running=false;
+  this.legacy=null;this.shadowRoot.replaceChildren();
+ }
+ async start(){
+  if(!this.isConnected||!this.config||!this._hass||this.running)return;
+  this.running=true;const tag=++this.serial,root=this.shadowRoot;
+  root.innerHTML=`<style>${css}
+   #sunmap{display:block;width:100%;max-width:100%;padding:0;background:transparent;color:inherit}
+   #sunmap svg,#sunmap canvas{max-width:850px;margin:auto}
+   #sunmap button[hidden]{display:none}
+   #sunmap #summary,#sunmap #status,#sunmap small{color:inherit}
+   .header select{min-width:0;max-width:100%}.shell{max-width:980px}
+  </style><ha-card><div class="shell"><div class="header"><h2>${esc(this.config.title||'Sonne & Schatten')}</h2>
+  <select id="plant" aria-label="PV-Anlage" hidden></select>
+  <button id="switch">${this.classic?'Schattenkarte':'Detailanalyse'}</button></div>
+  <div id="body">Schattenkarte wird geladen …</div><div id="info" class="sub"></div></div></ha-card>`;
+  const q=id=>root.getElementById(id),body=q('body');
+  q('switch').onclick=()=>{this.classic=!this.classic;this.reset();this.start()};
+  if(this.classic){
+   const card=this.legacy=document.createElement('sf3d-shadow-inspector');
+   card.setConfig({...this.config,entry_id:this.choice==='all'?this.anchor:this.choice,combined:this.choice==='all'});
+   card.hass=this._hass;body.replaceChildren(card);return;
+  }
+  const ask=(type,id,more={})=>this._hass.callWS({type:'solar_forecast_3d/'+type,...(id?{entry_id:id}:{}),...more});
+  try{
+   const [ui,entries]=await Promise.all([import('/solar_forecast_3d/module-studio.js?v=0.1.0-alpha.19'),ask('shadow_sites')]);
+   if(tag!==this.serial)return;
+   this.anchor||=entries[0]?.entry_id;
+   const near=nearbySites(entries,this.anchor);
+   if(!near.length)throw Error('Keine aktive Anlage mit gespeicherten Modulen gefunden.');
+   if(!this.choice||this.choice==='all'&&near.length<2)this.choice=this.anchor;
+   const targets=this.choice==='all'?near:entries.filter(e=>e.entry_id===this.choice);
+   if(!targets.length)throw Error('Anlage fehlt.');
+   const picker=q('plant');
+   picker.hidden=entries.length<2;
+   if(near.length>1)picker.add(new Option('Gemeinsam · '+near.length+' Anlagen','all'));
+   for(const e of entries)picker.add(new Option(e.name,e.entry_id));
+   picker.value=this.choice;
+   picker.onchange=()=>{this.choice=picker.value;this.reset();this.start()};
+   const anchor=targets[0].entry_id;
+   const [items,photo]=await Promise.all([Promise.all(targets.map(async(t,i)=>{
+    const scene=await ask(i?'shadow_scene':'local_surface',t.entry_id);
+    return {id:t.entry_id,name:t.name,scene:{...scene,origin:t.origin}};
+   })),ask('aerial',anchor).catch(()=>null)]);
+   if(tag!==this.serial)return;
+   const scene=combineScenes(items);
+   for(const m of scene.layout.modules)m.groupIndex=items.findIndex(o=>o.id===m.group);
+   const maxExtent=Math.max(0,...scene.layout.modules.map(m=>Math.max(Math.abs(m.x),Math.abs(m.y))+1.5));
+   if(maxExtent>24)throw Error('Module außerhalb des Kartenausschnitts. Bitte eine einzelne Anlage wählen.');
+   const grouped=async(type,field,options)=>Promise.all(items.map(async it=>({id:it.id,[field]:await ask(type,it.id,options)})));
+   const current=async()=>combineFrame(await grouped('shadow_now','frame'),scene);
+   const adapter=async({type,minutes,date})=>{
+    if(type.endsWith('/local_surface'))return scene;
+    if(type.endsWith('/shadow_now'))return current();
+    if(!type.endsWith('/shadow_day'))throw Error('Unerwartete Kartenabfrage');
+    const days=await grouped('shadow_day','day',{minutes,...(date?{date}:{})});
+    return {date:days[0].day.date,frames:combineDays(days,scene)};
+   };
+   const host={dashboard:true,id:anchor,view:Math.max(11,maxExtent),photoEnabled:!!photo,photo,reason:e=>e.message||String(e),_hass:{callWS:adapter}};
+   const map=document.createElement('sf3d-sun-map'),style=document.createElement('style');
+   style.textContent=ui.mapCSS;root.prepend(style);map.id='sunmap';
+   body.replaceChildren(map);
+   q('info').textContent=items.map(o=>o.name+' · '+o.scene.layout.modules.length+' Module').join('   /   ')+(photo?'':' · Luftbild nicht verfügbar, Höhenmodell aktiv.');
+   await map.load(host);
+   if(tag!==this.serial)return;
+   let pending=false;
+   this.clock=setInterval(async()=>{
+    if(!map.follow||!map.frames||pending)return;
+    const generation=map.serial;
+    pending=true;
+    try{
+     const now=await current();
+     if(!map.follow||tag!==this.serial||generation!==map.serial)return;
+     const day=new Intl.DateTimeFormat('sv-SE',{timeZone:scene.timezone}).format(new Date(now.time));
+     if(day!==map.date||map.nightPreview===now.daylight){await map.load(host);return}
+     attachWeather(map.frames,now);
+     if(now.daylight)map.index=nearestFrame(map.frames,now.time);
+     map.paint();
+    }catch{if(tag===this.serial)q('info').textContent='Live-Aktualisierung fehlgeschlagen. Letzter Stand wird angezeigt.'}
+    finally{pending=false}
+   },60000);
+  }catch(e){
+   if(tag!==this.serial)return;
+   body.textContent='Schattenkarte nicht verfügbar · '+(e.message||String(e))+' ';
+   const b=document.createElement('button');b.textContent='Erneut versuchen';b.onclick=()=>{this.reset();this.start()};body.append(b);
+  }
+ }
+}
+if(!customElements.get('sf3d-shadow-inspector'))customElements.define('sf3d-shadow-inspector',LiveShadow);
+
+if(!customElements.get('solar-forecast-3d-live-shadow'))customElements.define('solar-forecast-3d-live-shadow',ShadowDashboard);
 window.customCards=window.customCards||[];
-if(!window.customCards.some(c=>c.type==='solar-forecast-3d-live-shadow'))window.customCards.push({type:'solar-forecast-3d-live-shadow',name:'Solar Forecast 3D: Live Shadow',description:'Drehbares LoD2-Haus, Live-Sonnenstand und Tages-Schattenverlauf pro Modul',preview:false});
+if(!window.customCards.some(c=>c.type==='solar-forecast-3d-live-shadow'))window.customCards.push({type:'solar-forecast-3d-live-shadow',name:'Solar Forecast 3D: Live Shadow',description:'Schattenkarte mit Luftbild, 3D-Höhenmodell und Tagesverlauf pro Modul',preview:false});

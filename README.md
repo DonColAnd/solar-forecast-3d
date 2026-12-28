@@ -2,7 +2,15 @@
 
 Experimental Home Assistant integration for **site-specific solar production forecasting with actual local surface heights**. Started for NRW, Germany.
 
-## Alpha 9 status (local development)
+## Alpha 19 · Dashboard shadow map
+
+The existing `custom:solar-forecast-3d-live-shadow` dashboard card opens on the orthophoto. **Detailanalyse** opens the earlier inspector. Nearby systems can share the map, including a separate balcony inverter. Use the same view in **Module Studio → Schattenkarte** with a saved module layout. Explore local shadows over the orthophoto, rotate the 3D terrain view, or select a date and play the daylight timeline. Estimated seasonal canopy transmission affects the direct beam. The map uses the configured installation and public NRW data.
+
+The map traces 30 × 60 local points per module in its tilted plane and softens edges. Its displayed mean follows the 27-point forecast. Where local shading differs by over 12 percentage points, the display interpolates the forecast grid to include more distant obstructions. These are visualization samples, not measured cells or extra forecast precision.
+
+This prerelease keeps the Alpha 17 forecast model and its separate archives. Both dashboard resources and the shadow map import now use the same release version. Restart Home Assistant after updating through HACS, then refresh the dashboard. See the [German technical notes](docs/Hinweise.txt).
+
+## Earlier development status (Alpha 9)
 
 - Download real, geographically bounded Geobasis NRW DOM1 data (1 m GeoTIFF) via WCS 2.0.1.
 - Derive a true-north 360-degree horizon at the centre of each PV array from nearby buildings, vegetation and terrain.
