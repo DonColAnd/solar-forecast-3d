@@ -31,3 +31,15 @@ assert.throws(()=>validateElectrical(profile,[{...ms[0],mode:'optimizer'}],2));
 assert.deepEqual(parseEfficiencyCurve('1:80; 5:94; 100:98'),[[1,80],[5,94],[100,98]]);
 assert.throws(()=>parseEfficiencyCurve('5:95;1:90'));assert.throws(()=>parseEfficiencyCurve('1:;5:95'));
 console.log('PASS datasheet confirmation, Sungrow nameplate preset, series voltage margins and efficiency curve validation');
+
+// Alpha 19: continuous local panel shading, without changing electrical totals.
+const {panelMask}=await import('data:text/javascript;base64,'+src.toString('base64'));
+const api={panelPoint:(m,b,x,y)=>[x,y,10],panelCells:()=>Array.from({length:27},()=>({transmission:25}))};
+const raster={scale:10,n:20,trace:x=>x<9.5?1:0};
+const mask=panelMask({},0,api,raster,{front:true,shade:50});
+assert.equal(mask.length,1800);
+assert.equal(mask[0],1);assert.equal(mask[29],0);
+assert.ok(mask[14]>mask[15]&&mask[14]<1&&mask[15]>0);
+assert.equal(mask.reduce((a,b)=>a+b)/mask.length,.5);
+assert.ok(panelMask({},0,api,raster,{front:true,shade:75}).every(t=>t===.25));
+console.log('PASS 30 x 60 panel mask, edge smoothing, far-field fallback and mean');
