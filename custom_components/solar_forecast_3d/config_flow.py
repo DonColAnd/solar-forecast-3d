@@ -173,11 +173,12 @@ class ProductionLearningOptionsFlow(config_entries.OptionsFlowWithReload):
                 if user_input.get(field) and not source_eligible(self.hass,user_input[field],kind):
                     errors[field]="invalid_source"
             if not errors:
-                options[OPT_KEY]={k:user_input[k] for k in ("energy_entity","irradiance_entity","exclusion_entity") if user_input.get(k)}
+                options[OPT_KEY]={k:user_input[k] for k in ("energy_entity","irradiance_entity","exclusion_entity","meter_quantum_wh") if user_input.get(k)}
                 return self.async_create_entry(title="",data=options)
         fields={
             vol.Required("enabled",default=bool(defaults.get("enabled",defaults.get("energy_entity")))):selector.BooleanSelector()
         }
+        fields[vol.Optional("meter_quantum_wh",default=defaults.get("meter_quantum_wh",100.))]=selector.NumberSelector(selector.NumberSelectorConfig(min=.1,max=1000,step=.1,mode=selector.NumberSelectorMode.BOX,unit_of_measurement="Wh"))
         for field,config in (
                 ("energy_entity",{"domain":"sensor","device_class":"energy","unit_of_measurement":["Wh","kWh"]}),
                 ("irradiance_entity",{"domain":"sensor","unit_of_measurement":["W/m²","W/m2"]}),

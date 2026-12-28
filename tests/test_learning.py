@@ -177,3 +177,51 @@ def test_delayed_meter_report_timestamp_not_poll_time():
     assert quality=="valid" and actual==pytest.approx(750) and ghi==pytest.approx(400)
     # Ending before the first true report after the boundary isn't complete.
     assert integrate_counter([s for s in samples if s.ts<=START+H],START,2000)[2]=="missing_boundary"
+
+
+def test_shared_weather_bias_and_separate_local_shade():
+    from custom_components.solar_forecast_3d.learning import shared_pairs, infer_shared_weather, local_observations
+    own,peer=[],[]
+    for i in range(8):
+        for h,az in enumerate((130,180,220)):
+            a=row(i,angle=az,ratio=.60)
+            a=replace(a,forecast=replace(a.forecast,start=a.forecast.start+h*H,issued=a.forecast.issued+h*H))
+            own.append(a)
+            peer.append(replace(a,actual_wh=620))
+    pairs=shared_pairs(own,[(3000,peer,100.)],3000,query().issued)
+    assert len(pairs)==24 and all(p[0]=="shared" for p in pairs.values())
+    assert local_observations(own,pairs,True)==[]
+    w=infer_shared_weather(query(),own,pairs,3000)
+    assert w.classification=="persistent_common_weather_or_system_bias"
+    assert .85<=w.factor<1 and w.days==8 and w.confidence=="low"
+    # Local direction-specific deficit with independent normally performing peer.
+    local=cohort()
+    # cohort has duplicate hour timestamps for neighboring angles; use
+    # unique neighboring hour timestamps for genuine alignment.
+    local=[replace(x,forecast=replace(x.forecast,start=x.forecast.start+H,issued=x.forecast.issued+H)) if x.forecast.azimuth==205 else x for x in local]
+    pairs=shared_pairs(local,[(3000,[replace(x,actual_wh=970) for x in local],100.)],3000,query().issued)
+    assert infer(query(),local_observations(local,pairs,True),3000).factor<1
+    assert infer_shared_weather(query(),local,pairs,3000).factor==1
+
+
+def test_shared_weather_quantization_causality_and_local_ghi_veto():
+    from custom_components.solar_forecast_3d.learning import shared_pairs, local_observations
+    a=row()
+    b=replace(a,actual_wh=500)
+    now=query().issued
+    assert shared_pairs([a],[(1500,[b],100.)],3000,now)[a.forecast.start][0]=="shared"
+    coarse=replace(b,forecast=replace(b.forecast,wh=200),actual_wh=100)
+    assert shared_pairs([a],[(1500,[coarse],100.)],3000,now)=={}
+    assert shared_pairs([a],[(1500,[b],100.)],3000,a.forecast.start+H)=={}
+    assert shared_pairs([a],[(1500,[replace(b,forecast=replace(b.forecast,start=b.forecast.start+H))],100.)],3000,now)=={}
+    assert shared_pairs([replace(a,local_ghi=400)],[(1500,[b],100.)],3000,now)[a.forecast.start][0]=="ambiguous"
+    assert local_observations([a],{},True)==[]
+    assert local_observations([a],{},False)==[a]
+    assert infer(query(wh=400),cohort(),3000).factor==1
+
+def test_asymmetric_meter_resolution_for_small_balcony():
+    from custom_components.solar_forecast_3d.learning import shared_pairs
+    roof=row(ratio=.50)
+    balcony=replace(roof,forecast=replace(roof.forecast,wh=60),actual_wh=30)
+    assert shared_pairs([roof],[(1740,[balcony],1.)],8000,query().issued,100.)[roof.forecast.start][0]=="shared"
+    assert shared_pairs([roof],[(1740,[balcony],100.)],8000,query().issued,100.)=={}

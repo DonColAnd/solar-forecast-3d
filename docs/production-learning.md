@@ -105,3 +105,61 @@ modeled loss, angle and seasonal hypothesis), plus at most the last 72
 completed hourly records (actual Wh or null, frozen issuance time, weather
 and measurement quality). This is available for future Module Studio
 visualization; no learned data is written to the public repository.
+
+## Alpha 15: common weather residual versus directional residual
+
+Maintain separate configuration entries and **independent, non-overlapping AC
+production counters** for co-located installations (for example roof and
+balcony). With both entries opted in, the integration automatically compares
+within 1 km; identical sources are excluded, but a user must not select a
+site-total counter that already includes another inverter. There is no new
+network call or provider change.
+
+Set **Meter resolution (Wh)** to the documented actual step of each cumulative
+counter: for 0.1 kWh increments choose 100 Wh, for 0.001 kWh choose 1 Wh.
+If unknown, retain the conservative default of 100 Wh. Do not select finer
+resolution merely to get more samples. This setting changes the filtering
+of existing frozen measurements, not their measured energy or issuance.
+Previous compatible Alpha14 archives stay intact.
+
+- Match UTC hours and require frozen forecasts issued within 30 minutes of
+  one another, comparable direct share and GHI, valid counter coverage and
+  no known clipping. For common weather evidence, expected hourly energy
+  must exceed 5 meter increments, 20 Wh and 1% of installed Wp. A common
+  departure must exceed 2 meter increments (and 12%) in **both** meters
+  and their normalized residuals must agree within 15 percentage points.
+  Thus a 100 Wh roof counter needs at least 500 Wh expected hourly output;
+  many winter hours correctly remain unclassified, even with a fine
+  balcony meter. Multi-hour aggregated common-weather evidence is a future
+  enhancement, not currently fabricated from low-resolution hourly data.
+- Common departures indicate a potential common weather/system-model
+  error, not proof of clouds. A local irradiance reference contradicting
+  the departure vetoes the weather classification. When other meters
+  disagree or are missing, do not teach a local direction-specific model
+  from that hour alone. Independently measured, fresh, nearby horizontal
+  irradiance confirming the expected sky can still support the existing
+  directional learner where the peer is missing, never if peers conflict.
+- A recurring common bias may adjust a **separate learned forecast**
+  only with at least six independent qualifying days in the past 60 days,
+  at least three 30-degree solar-azimuth bins, season and weather matching,
+  at least 80% same-sign daily support, and IQR <=0.20. No single cloudy
+  day can teach a permanent correction. The factor shrinks toward one,
+  stays within 0.85–1.15, and cannot increase an already-clipped forecast
+  or exceed the configured AC limit. Confidence remains low.
+- The directional learner uses only normal-peer hours or independent sky
+  confirmation when peers are available; the common-weather and local
+  factors are estimated independently from disjoint evidence. If both
+  would apply, local direction-specific correction takes precedence;
+  never multiply the factors and double-count potential losses.
+- The native physical forecast, the energy dashboard provider, past hour
+  rows and stored raw weather/solar geometry remain unchanged. The learned
+  sensors expose only forward corrections. Status/WS expose meter step,
+  nearby peer count, aligned shared evidence, each factor and actual applied
+  factor. Missing evidence is not zero production or a confirmed shadow.
+
+Satellite-observed radiation may provide an independent estimated actual
+reference in the future (not a future forecast or on-site measurement).
+An existing unshaded horizontal irradiance HA sensor can already be chosen
+explicitly. Alpha15 does not automatically request satellite data or change
+the forecast provider. No historical reconstructed evaluation is called
+an original forecast.

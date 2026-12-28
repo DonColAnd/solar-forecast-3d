@@ -72,7 +72,11 @@
           "enabled": "Enable local learning",
           "energy_entity": "Actual AC production energy counter (Wh/kWh)",
           "irradiance_entity": "Optional horizontal global irradiance (W/m²)",
-          "exclusion_entity": "Optional exclusion (on = exclude interval)"
+          "exclusion_entity": "Optional exclusion (on = exclude interval)",
+          "meter_quantum_wh": "Meter resolution (Wh)"
+        },
+        "data_description": {
+          "meter_quantum_wh": "Actual production meter increment. 100 Wh for 0.1 kWh increments, 1 Wh for 0.001 kWh increments. Leave 100 Wh if unknown."
         }
       }
     },

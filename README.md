@@ -262,3 +262,14 @@ The dotted arc shows solar directions. The time slider controls the scene.
   stays geometric. Missing weather leaves a geometric view with gaps.
 - Forecast weather cannot locate individual moving cloud shadows. The
   minute slider resolves solar motion, not sub-hourly weather observations.
+
+### Alpha 15: local versus common production residuals
+
+Optional production learning now compares independent nearby installation
+meters at aligned UTC hours. Each counter's actual Wh resolution is
+configurable (100 Wh conservative default). A repeatable directional deficit
+with a normally performing peer remains separate from a broad recurring
+common weather/system residual. Weather adjustments are bounded and
+low-confidence, not proof of clouds; local and weather factors are never
+stacked. Raw forecasts and the Home Assistant Energy provider are unchanged.
+See [production learning](docs/production-learning.md#alpha-15-common-weather-residual-versus-directional-residual).

@@ -98,6 +98,7 @@ class LearningStatus(CoordinatorEntity,SensorEntity):
         status=self.coordinator.learning.status()
         if status["error"]:return None
         if status["suspected_future_hours"]:return "suspected_directional_deficit"
+        if status["weather_adjusted_future_hours"]:return "persistent_common_residual"
         return "observing"
 
     @property

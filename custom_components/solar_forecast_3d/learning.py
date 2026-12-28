@@ -16,7 +16,8 @@ import numpy as np
 import pandas as pd
 import pvlib
 
-MODEL_VERSION = "forward-residual-v1"
+ARCHIVE_VERSION = "forward-residual-v1"
+MODEL_VERSION = "shared-weather-local-residual-v2"
 RETENTION_DAYS = 400
 MIN_LEAD_SECONDS = 300
 MAX_LEAD_SECONDS = 5400
@@ -26,6 +27,9 @@ MAX_REPORT_GAP = 600
 FINALIZE_DELAY = MAX_REPORT_GAP + 60
 MIN_INTERVAL_WH = 40
 MIN_EXPECTED_FRACTION = .045
+# Conservative uncertainty for a meter rounded to 0.1 kWh.
+METER_GUARD_WH = 100.
+MIN_METER_STEPS = 5
 
 @dataclass(frozen=True)
 class Forecast:
@@ -111,6 +115,132 @@ class Prediction:
     other_season_days: int = 0
     other_season_median_ratio: float | None = None
     seasonal_hypothesis: str = "insufficient_cross_season_evidence"
+
+
+@dataclass(frozen=True)
+class SharedWeather:
+    """Common residual evidence, never verified weather attribution."""
+    factor: float = 1.
+    classification: str = "insufficient_shared_evidence"
+    days: int = 0
+    median_ratio: float | None = None
+    aligned_hours: int = 0
+    confidence: str = "none"
+
+
+def meter_candidate(obs: Observation, wp: float, quantum_wh: float = METER_GUARD_WH) -> bool:
+    f = obs.forecast
+    return (obs.reason == "valid" and obs.ratio is not None and
+            .03 <= obs.ratio <= 1.50 and not f.clipped and f.elevation >= 8 and
+            f.ghi >= 100 and f.wh >= max(20., wp * .01, quantum_wh * MIN_METER_STEPS))
+
+
+def shared_pairs(observations, peers, wp, issued, quantum_wh=METER_GUARD_WH):
+    """Match independent nearby AC meters at identical UTC forecast intervals.
+
+    peers is a list of (installed Wp, frozen observations, meter step Wh). The caller verifies
+    distinct energy source and proximity. Conflicting peers are not averaged
+    into apparent consensus. Invalid/coarse/ambiguous intervals stay unknown.
+    """
+    lookup = [{o.forecast.start: o for o in rows} for _, rows, _ in peers]
+    result = {}
+    for own in observations:
+        f=own.forecast
+        if not meter_candidate(own,wp,quantum_wh) or f.start+HOUR+FINALIZE_DELAY>issued:
+            continue
+        ratios=[]
+        uncertainties=[]
+        measured=[]
+        for (peer_wp,_,peer_quantum), index in zip(peers,lookup):
+            other=index.get(f.start)
+            if (other is None or not meter_candidate(other,peer_wp,peer_quantum) or
+                    abs(f.issued-other.forecast.issued)>1800 or
+                    not comparable(f,other.forecast) or
+                    (other.local_ghi is not None and other.local_ghi < 0)):
+                continue
+            ratios.append(other.ratio)
+            uncertainties.append(2*peer_quantum/other.forecast.wh)
+            if other.local_ghi is not None:
+                measured.append(other.local_ghi/max(other.forecast.ghi,1.))
+        if not ratios or max(ratios)-min(ratios)>.15:
+            continue
+        peer_ratio=median(ratios)
+        # For a deficit both meters must be >2 coarse increments below their
+        # model. A similarly-sized excess qualifies as a positive residual.
+        # Over/underproduction in one meter alone is not shared weather.
+        own_uncertainty=max(.12,2*quantum_wh/f.wh)
+        peer_uncertainty=max(.12,*uncertainties)
+        own_ratio=own.ratio
+        agreement=abs(own_ratio-peer_ratio)<=.15
+        shared=(agreement and ((own_ratio<=1-own_uncertainty and peer_ratio<=1-peer_uncertainty)
+                               or (own_ratio>=1+own_uncertainty and peer_ratio>=1+peer_uncertainty)))
+        peer_normal=abs(peer_ratio-1)<=.12
+        if own.local_ghi is not None:
+            measured.append(own.local_ghi/max(f.ghi,1.))
+        if shared:
+            common=median([own_ratio,peer_ratio])
+            # If independently measured sky contradicts the shared residual,
+            # retain the common-system diagnosis but do not adjust for weather.
+            corroborated=not measured or all((m-1)*(common-1)>0 and abs(m-1)>=.12 for m in measured)
+            result[f.start]=("shared" if corroborated else "ambiguous",common)
+        elif peer_normal:
+            result[f.start]=("peer_normal",peer_ratio)
+        else:
+            result[f.start]=("ambiguous",peer_ratio)
+    return result
+
+
+def infer_shared_weather(query, observations, pairs, wp, quantum_wh=METER_GUARD_WH):
+    """Estimate only persistent common bias across different solar directions.
+
+    A cloud event today is not a forecast of the cloud tomorrow. Require
+    repeatable matched weather and wide solar-angle support before applying
+    even a modest correction; otherwise expose the evidence without correction.
+    """
+    if query.clipped or query.elevation<8 or query.ghi<100 or query.wh<max(
+            20.,wp*.01,quantum_wh*MIN_METER_STEPS):
+        return SharedWeather(classification="not_comparable_or_coarse_meter")
+    by_day={}
+    directions=set()
+    aligned=0
+    for o in observations:
+        f=o.forecast
+        pair=pairs.get(f.start)
+        if (pair is None or f.start+HOUR+FINALIZE_DELAY>query.issued or
+                query.issued-f.start>60*86400 or f.season!=query.season or
+                not comparable(query,f)):
+            continue
+        aligned+=1
+        # Include normal/ambiguous pairs as neutral evidence, so a recurring
+        # but infrequent coincident cloud does not create permanent bias.
+        ratio=pair[1] if pair[0]=="shared" else 1.
+        by_day.setdefault(f.day,[]).append(ratio)
+        if pair[0]=="shared":
+            directions.add(int(f.azimuth//30))
+    daily=[median(v) for v in by_day.values()]
+    n=len(daily)
+    center=median(daily) if daily else None
+    kwargs={"days":n,"median_ratio":center,"aligned_hours":aligned}
+    if n<6 or len(directions)<3:
+        return SharedWeather(**kwargs)
+    direction=1 if center>1 else -1
+    support=sum(direction*(r-1)>=.12 for r in daily)/n
+    if support<.8 or abs(center-1)<.12 or np.percentile(daily,75)-np.percentile(daily,25)>.20:
+        return SharedWeather(classification="variable_shared_residual",**kwargs)
+    factor=max(.85,min(1.15,1+(center-1)*n/(n+5)))
+    return SharedWeather(factor,"persistent_common_weather_or_system_bias",confidence="low",**kwargs)
+
+
+def local_observations(observations,pairs,has_peers):
+    """Keep local evidence separate from common/error-unresolved intervals."""
+    if not has_peers:
+        return list(observations)
+    return [o for o in observations if
+            pairs.get(o.forecast.start,("",))[0]=="peer_normal"
+            or (o.local_ghi is not None and pairs.get(o.forecast.start,("",))[0]!="shared"
+                and .80<=o.local_ghi/max(o.forecast.ghi,1)<=1.20
+                and o.forecast.start not in pairs)]
+
 
 
 def _finite(value):
@@ -243,15 +373,16 @@ def angle_distance(a,b):
     return az,el
 
 
-def _daily_ratios(rows):
+def _daily_ratios(rows, quantum_wh=METER_GUARD_WH):
     by_day = {}
     for obs in rows:
-        by_day.setdefault(obs.forecast.day, []).append(obs.ratio)
+        by_day.setdefault(obs.forecast.day, []).append(
+            1. if obs.ratio<1. and obs.forecast.wh-obs.actual_wh<2*quantum_wh else obs.ratio)
     return [median(v) for v in by_day.values()]
 
 
 def infer(query: Forecast, observations: Iterable[Observation], wp: float,
-          measured_irradiance_required: bool = False) -> Prediction:
+          measured_irradiance_required: bool = False, quantum_wh: float = METER_GUARD_WH) -> Prediction:
     """Bounded downward residual correction on repeatable, localized deficits.
 
     Require contrasting nearby sun angles and independent solar days.
@@ -259,7 +390,7 @@ def infer(query: Forecast, observations: Iterable[Observation], wp: float,
     clear weather: require more dates, report low confidence, and cap correction.
     Non-local underperformance is visible as a diagnostic only, never corrected.
     """
-    if not daylight_candidate(query,wp):
+    if not daylight_candidate(query,wp) or query.wh<quantum_wh*MIN_METER_STEPS:
         return Prediction(classification="not_comparable_weather_or_clipping",season=query.season)
     close,neighbors,opposite,opposite_neighbors = [],[],[],[]
     for obs in observations:
@@ -267,7 +398,7 @@ def infer(query: Forecast, observations: Iterable[Observation], wp: float,
         # Strict causality: the observation must have finished before issuance.
         if f.start+HOUR > query.issued or query.issued-f.start > RETENTION_DAYS*86400:
             continue
-        if obs.reason!="valid" or not daylight_candidate(f,wp) or not comparable(query,f):
+        if not meter_candidate(obs,wp,quantum_wh) or not daylight_candidate(f,wp) or not comparable(query,f):
             continue
         if obs.ratio is None or not .03 <= obs.ratio <= 1.50:
             continue  # outages, wrong meter or heavy curtailment cannot teach shade
@@ -288,12 +419,12 @@ def infer(query: Forecast, observations: Iterable[Observation], wp: float,
             close.append(obs)
         elif da <= 40 and de <= 13:
             neighbors.append(obs)
-    ratios = _daily_ratios(close)
-    control = _daily_ratios(neighbors)
+    ratios = _daily_ratios(close,quantum_wh)
+    control = _daily_ratios(neighbors,quantum_wh)
     measured_days=len({x.forecast.day for x in close if x.local_ghi is not None})
     n=len(ratios)
-    alt = _daily_ratios(opposite)
-    alt_control = _daily_ratios(opposite_neighbors)
+    alt = _daily_ratios(opposite,quantum_wh)
+    alt_control = _daily_ratios(opposite_neighbors,quantum_wh)
     if not ratios:
         return Prediction(days=0,season=query.season,other_season_days=len(alt))
     center=median(ratios)

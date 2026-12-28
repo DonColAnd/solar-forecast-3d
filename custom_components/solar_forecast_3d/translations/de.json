@@ -72,7 +72,11 @@
           "enabled": "Lokales Lernen aktivieren",
           "energy_entity": "Tatsächlicher AC-Ertragszähler (Wh/kWh)",
           "irradiance_entity": "Optionale horizontale Globalstrahlung (W/m²)",
-          "exclusion_entity": "Optionaler Ausschluss (ein = Intervall ignorieren)"
+          "exclusion_entity": "Optionaler Ausschluss (ein = Intervall ignorieren)",
+          "meter_quantum_wh": "Zählerschritt (Wh)"
+        },
+        "data_description": {
+          "meter_quantum_wh": "Tatsächliche Auflösung des Erzeugungszählers. 100 Wh bei 0,1 kWh Schritten, 1 Wh bei 0,001 kWh. Bei unbekannter Auflösung 100 Wh belassen."
         }
       }
     },

@@ -357,3 +357,53 @@ async def test_electrical_profile_save_validation_forecast_and_legacy_revert(
         assert not (await ws("forecast"))["result"].get("electrical")
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_nearby_independent_meter_learning_and_missing_peer(hass,enable_custom_integrations,fake_services):
+    from dataclasses import replace
+    from custom_components.solar_forecast_3d.learning import Forecast,Observation
+    old={k:v for k,v in ARRAY.items() if k not in ("location","confirm_panel_center")}
+    a=MockConfigEntry(domain=DOMAIN,title="Roof",data={**old,**GENERIC,"wp":4000},
+                      options={"production_learning":{"energy_entity":"sensor.roof_meter","meter_quantum_wh":100.}})
+    b=MockConfigEntry(domain=DOMAIN,title="Balcony",data={**old,**GENERIC,"wp":1000},
+                      options={"production_learning":{"energy_entity":"sensor.balcony_meter","meter_quantum_wh":1.}})
+    for entry,source in ((a,"sensor.roof_meter"),(b,"sensor.balcony_meter")):
+        entry.add_to_hass(hass)
+        hass.states.async_set(source,"1.0",{"device_class":"energy","state_class":"total_increasing","unit_of_measurement":"kWh"})
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    roof=hass.data[DOMAIN][a.entry_id].learning
+    balcony=hass.data[DOMAIN][b.entry_id].learning
+    assert roof.quantum_wh==100 and balcony.quantum_wh==1
+    assert roof._peer_snapshots()==[(1000.,[],1.)]
+    from hashlib import sha256
+    import json
+    from custom_components.solar_forecast_3d.layout import HORIZON_MODEL
+    # The archived physical forecast identity matches the unchanged Alpha14
+    # format; a newly selected meter increment does not delete frozen data.
+    previous_options={"production_learning":{"energy_entity":"sensor.roof_meter"}}
+    identity={"model":"forward-residual-v1","physical_version":"0.1.0a8","horizon_model":HORIZON_MODEL,
+              "config":dict(a.data),"options":previous_options}
+    assert roof.identity==sha256(json.dumps(identity,sort_keys=True,default=str).encode()).hexdigest()
+    base=int(datetime.now(timezone.utc).timestamp())//3600*3600
+    f=Forecast(base-7200,base-10800,1000,1200,180,25,700,100,400,.75,False)
+    own=Observation(f,500,None,"valid")
+    peer=Observation(replace(f,wh=60,unshaded_wh=70),30,None,"valid")
+    roof.archive.observations=[own]
+    balcony.archive.observations=[peer]
+    future=replace(f,start=base+3600,issued=base)
+    results=roof._correct([future],[own],base,roof._peer_snapshots())
+    assert results[0]["weather_residual"]["aligned_hours"]==1
+    assert results[0]["corrected_wh"]==1000
+    assert results[0]["local_factor"]==1
+    assert results[0]["weather_factor"]==1
+    # Invalid source reuse and distant installations cannot be independent peers.
+    balcony.options["energy_entity"]="sensor.roof_meter"
+    assert roof._peer_snapshots()==[]
+    balcony.options["energy_entity"]="sensor.balcony_meter"
+    balcony.site=replace(balcony.site,latitude=50.)
+    assert roof._peer_snapshots()==[]
+    for entry in (a,b):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

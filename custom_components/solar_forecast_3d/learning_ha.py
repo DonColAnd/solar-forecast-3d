@@ -10,17 +10,17 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import logging
-from math import isfinite
+from math import isfinite, radians, sin, cos, asin, sqrt
 
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN, VERSION
+from .const import DOMAIN, PHYSICAL_LEARNING_VERSION
 from .layout import HORIZON_MODEL
-from .learning import (LearningArchive, Sample, MODEL_VERSION,
-                       forecast_rows, infer)
+from .learning import (LearningArchive, Sample, MODEL_VERSION, ARCHIVE_VERSION, METER_GUARD_WH,
+                       forecast_rows, infer, shared_pairs, infer_shared_weather, local_observations)
 
 _LOGGER = logging.getLogger(__name__)
 OPT_KEY = "production_learning"
@@ -58,9 +58,16 @@ def source_eligible(hass,entity_id,kind,*,require_value=False):
 class ProductionLearning:
     def __init__(self,hass,entry,site,array,layout):
         self.hass=hass
+        self.entry_id=entry.entry_id
         self.options=dict(entry.options.get(OPT_KEY,{}))
         self.enabled=bool(self.options.get("energy_entity"))
         self.site=site
+        try:
+            self.quantum_wh=float(self.options.get("meter_quantum_wh",METER_GUARD_WH))
+        except (ValueError,TypeError):
+            self.quantum_wh=METER_GUARD_WH
+        if not isfinite(self.quantum_wh) or not .1<=self.quantum_wh<=1000:
+            self.quantum_wh=METER_GUARD_WH
         self.wp=sum(m.wp for m in layout.modules) if layout else array.wp
         self.cap=array.ac_limit_w
         detailed=layout is not None and layout.electrical is not None
@@ -68,8 +75,11 @@ class ProductionLearning:
         self.store=Store(hass,1,f"{DOMAIN}.{entry.entry_id}.production_learning{suffix}")
         # A model / layout / sensor change invalidates prior residuals, not the
         # integration's physical forecast. Never blend ratios across versions.
-        identity={"model":MODEL_VERSION,"physical_version":VERSION if detailed else "0.1.0a8","horizon_model":HORIZON_MODEL,
-                  "config":dict(entry.data),"options":dict(entry.options)}
+        archived_options=dict(entry.options)
+        if OPT_KEY in archived_options:
+            archived_options[OPT_KEY]={k:v for k,v in self.options.items() if k!="meter_quantum_wh"}
+        identity={"model":ARCHIVE_VERSION,"physical_version":PHYSICAL_LEARNING_VERSION if detailed else "0.1.0a8","horizon_model":HORIZON_MODEL,
+                  "config":dict(entry.data),"options":archived_options}
         self.identity=sha256(json.dumps(identity,sort_keys=True,default=str).encode()).hexdigest()
         self.archive=LearningArchive()
         self.loaded=False
@@ -77,6 +87,7 @@ class ProductionLearning:
         self.rows=[]
         self.unsub=None
         self.error=None
+        self.shared_evidence={}
         self.last_saved=0.
 
     async def async_prepare(self,frame,weather):
@@ -98,11 +109,14 @@ class ProductionLearning:
             self.archive.archive(rows,now)
             # Capture only observations finalized before this issuance.
             known=list(self.archive.observations)
-            predictions=await self.hass.async_add_executor_job(self._correct,rows,known,now)
+            peers=self._peer_snapshots()
+            pairs=await self.hass.async_add_executor_job(shared_pairs,known,peers,self.wp,now,self.quantum_wh)
+            predictions=await self.hass.async_add_executor_job(self._correct,rows,known,now,peers,pairs)
             corrected=frame.copy()
             corrected["learned_wh"]=[r["corrected_wh"] for r in predictions]
             self.frame=corrected
             self.rows=predictions
+            self.shared_evidence=pairs
             self.store.async_delay_save(self._dump,15)
             self.last_saved=now
             self.error=None
@@ -110,6 +124,7 @@ class ProductionLearning:
             # Never break or silently replace a successful physical forecast.
             self.frame=None
             self.rows=[]
+            self.shared_evidence={}
             self.error="learning_unavailable"
             _LOGGER.warning("Solar Forecast 3D production learning unavailable",exc_info=True)
 
@@ -121,13 +136,53 @@ class ProductionLearning:
     def max_wh(self):
         return (self.cap if self.cap is not None else self.wp)*1.25
 
-    def _correct(self,rows,observations,now):
+    def _peer_snapshots(self,include_rows=True):
+        """Other explicitly configured production meters within 1km.
+
+        Snapshot on the HA event loop; pure inference runs off-thread.
+        Proximity is not proof of shared exposure or independent metering.
+        """
+        peers=[]
+        seen={self.options.get("energy_entity")}
+        for eid,c in self.hass.data.get(DOMAIN,{}).items():
+            peer=getattr(c,"learning",None)
+            if eid==self.entry_id or peer is None or not peer.enabled:
+                continue
+            source=peer.options.get("energy_entity")
+            if not source or source in seen:
+                continue
+            lat1,lat2=radians(self.site.latitude),radians(peer.site.latitude)
+            dlat=lat2-lat1
+            dlon=radians(peer.site.longitude-self.site.longitude)
+            distance=6371000*2*asin(min(1,sqrt(sin(dlat/2)**2+cos(lat1)*cos(lat2)*sin(dlon/2)**2)))
+            if distance>1000:
+                continue
+            seen.add(source)
+            peers.append((peer.wp,list(peer.archive.observations) if include_rows else (),peer.quantum_wh))
+        return peers
+
+    def _correct(self,rows,observations,now,peers=(),pairs=None):
         out=[]
+        if pairs is None:
+            pairs=shared_pairs(observations,peers,self.wp,now,self.quantum_wh)
+        local=local_observations(observations,pairs,bool(peers))
         for f in rows:
             # No retroactive correction of already started/finished hours.
-            p=infer(f,observations,self.wp,self.require_irradiance) if f.start>now else None
+            p=infer(f,local,self.wp,self.require_irradiance,self.quantum_wh) if f.start>now else None
+            weather=infer_shared_weather(f,observations,pairs,self.wp,self.quantum_wh) if f.start>now and peers else None
+            wf=weather.factor if weather else 1.
+            sf=p.factor if p else 1.
+            # Both are estimated against raw physical energy, on disjoint
+            # training evidence. Do not stack a common and a local correction
+            # in an ambiguous hour; a local directional model takes precedence.
+            applied=sf if sf!=1. else wf
+            if self.cap is not None and applied>1. and f.wh>0:
+                applied=max(1.,min(applied,self.cap/f.wh))
             out.append({"time":datetime.fromtimestamp(f.start,timezone.utc).isoformat(),
-                        "wh":f.wh,"corrected_wh":f.wh*(p.factor if p else 1.),
+                        "wh":f.wh,"corrected_wh":f.wh*applied,
+                        "local_factor":sf,"weather_factor":wf,
+                        "weather_residual":asdict(weather) if weather else None,
+                        "applied_factor":applied,
                         "modeled_loss_fraction":f.modeled_loss,
                         "direct_dc_loss_wh":f.direct_dc_loss_wh,"diffuse_dc_loss_wh":f.diffuse_dc_loss_wh,
                         "electrical_dc_loss_wh":f.electrical_dc_loss_wh,"ac_clipping_wh":f.ac_clipping_wh,
@@ -203,7 +258,8 @@ class ProductionLearning:
                  "sun_azimuth":o.forecast.azimuth,"sun_elevation":o.forecast.elevation,
                  "forecast_dni":o.forecast.dni,"forecast_ghi":o.forecast.ghi,
                  "local_ghi":o.local_ghi,"quality":o.reason,
-                 "likely_season":o.forecast.season}
+                 "likely_season":o.forecast.season,
+                 "shared_residual_evidence":self.shared_evidence.get(o.forecast.start)}
                 for o in self.archive.observations[-72:]]
 
     def status(self):
@@ -211,6 +267,10 @@ class ProductionLearning:
         usable=[o for o in obs if o.reason=="valid"]
         last=obs[-1] if obs else None
         return {"enabled":self.enabled,"model":MODEL_VERSION,
+                "shared_residual_hours":sum(p[0]=="shared" for p in self.shared_evidence.values()),
+                "meter_quantum_wh":self.quantum_wh,
+                "nearby_peer_count":len(self._peer_snapshots(include_rows=False)),
+                "weather_adjusted_future_hours":sum(r.get("applied_factor",1)!=1 and r.get("local_factor",1)==1 for r in self.rows),
                 "source":self.options.get("energy_entity"),
                 "weather_evidence":"local_ghi" if self.require_irradiance else "forecast_only",
                 "completed_hours":len(obs),"valid_meter_hours":len(usable),
